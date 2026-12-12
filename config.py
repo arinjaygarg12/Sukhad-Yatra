@@ -69,11 +69,13 @@ FIRST_MILE_RATE_PER_KM = LOCAL_TRANSFER_RATE_PER_KM
 LOCAL_TRANSFER_DETOUR_FACTOR = 1.25
 LOCAL_TRANSFER_AVG_SPEED_KMH = 32.0
 
-# Boarding / security check-in buffers per mode
+# Boarding / security check-in buffers per mode and minimum connecting hub buffer (1.5 hr)
 HUB_BUFFER_MINUTES: dict[TransportMode, int] = {
     "rail": 20,
     "flight": 90,
 }
+MIN_CONNECTING_BUFFER_MINUTES = 90
+MAX_CONNECTING_WAIT_MINUTES = 720
 
 # Scoring weights (lower composite score = better route)
 PREFERENCE_WEIGHTS: dict[PreferenceMode, dict[str, float]] = {

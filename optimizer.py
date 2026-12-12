@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Literal
 
 from config import (
@@ -13,11 +13,13 @@ from config import (
     DEFAULT_ORIGIN_RADIUS_KM,
     FLIGHT_BOOKING_WINDOW_DAYS,
     HUB_BUFFER_MINUTES,
+    MAX_CONNECTING_WAIT_MINUTES,
     MAX_CORRIDOR_DETOUR_RATIO,
     MAX_FLIGHT_PAIRS,
     MAX_HUBS_PER_MODE,
     MAX_RAIL_PAIRS,
     MAX_TRAINS_TOTAL,
+    MIN_CONNECTING_BUFFER_MINUTES,
     MIN_RAIL_RESULTS,
     PREFERENCE_CLASS_ORDER,
     PREFERENCE_WEIGHTS,
@@ -349,6 +351,7 @@ def score_routes(
 
     scored.sort(
         key=lambda r: (
+            0 if r.transfer_hub is None else 1,
             r.score,
             r.total_cost_inr,
             r.total_duration_minutes,
@@ -436,6 +439,456 @@ def _append_route_option(
 
     candidates.append(option)
     return "added"
+
+
+def _parse_hhmm_minutes(hhmm: str) -> int:
+    """Convert 'HH:MM' into minutes since midnight."""
+    parts = hhmm.strip().split(":", 1)
+    hour = int(parts[0]) % 24
+    minute = int(parts[1][:2]) % 60
+    return hour * 60 + minute
+
+
+def _leg1_arrival_datetime(query_date: date, dep_hhmm: str, duration_minutes: int) -> datetime:
+    """Compute exact arrival datetime of leg 1 starting on query_date."""
+    dep_min = _parse_hhmm_minutes(dep_hhmm)
+    return datetime.combine(query_date, time(0, 0)) + timedelta(
+        minutes=dep_min + max(1, int(duration_minutes))
+    )
+
+
+def _connection_wait_minutes(
+    arr1_dt: datetime,
+    leg2_date: date,
+    dep2_hhmm: str,
+) -> int:
+    """Return layover minutes between leg 1 arrival and leg 2 departure."""
+    dep2_dt = datetime.combine(leg2_date, time(0, 0)) + timedelta(
+        minutes=_parse_hhmm_minutes(dep2_hhmm)
+    )
+    return int((dep2_dt - arr1_dt).total_seconds() // 60)
+
+
+def select_connecting_major_hubs(
+    origin_coords: tuple[float, float],
+    dest_coords: tuple[float, float],
+    origin_hubs: list[Hub],
+    dest_hubs: list[Hub],
+    all_hubs: list[Hub],
+    origin_city_name: str,
+    dest_city_name: str,
+    max_hubs: int = 3,
+    pair_counts: dict[tuple[str, str], int] | None = None,
+) -> list[Hub]:
+    """Rank nearest corridor-aligned major rail hubs for 2-part broken journeys."""
+    orig_rail = [h for h in origin_hubs if h.mode == "rail"]
+    dest_rail = [h for h in dest_hubs if h.mode == "rail"]
+    if not orig_rail or not dest_rail:
+        return []
+
+    direct_km = max(haversine_km(origin_coords, dest_coords), 1.0)
+    excluded_cities = {origin_city_name.strip().lower(), dest_city_name.strip().lower()}
+    orig_codes = [h.code for h in orig_rail]
+    dest_codes = [h.code for h in dest_rail]
+    candidates = [
+        h
+        for h in all_hubs
+        if h.mode == "rail"
+        and h.tier == "major"
+        and h.city.strip().lower() not in excluded_cities
+    ]
+    if pair_counts is None:
+        mid_codes = [h.code for h in candidates]
+        counts = get_catalog_pair_counts(orig_codes, mid_codes)
+        counts.update(get_catalog_pair_counts(mid_codes, dest_codes))
+    else:
+        counts = pair_counts
+
+    scored: list[tuple[tuple[int, float], Hub]] = []
+    for hub in candidates:
+        d1 = haversine_km(origin_coords, (hub.latitude, hub.longitude))
+        d2 = haversine_km((hub.latitude, hub.longitude), dest_coords)
+        if d1 < 25.0 or d2 < 25.0:
+            continue
+        if (d1 + d2) > direct_km * MAX_CORRIDOR_DETOUR_RATIO + 60.0:
+            continue
+
+        leg1_trains = sum(counts.get((o_c, hub.code), 0) for o_c in orig_codes)
+        leg2_trains = sum(counts.get((hub.code, d_c), 0) for d_c in dest_codes)
+        if counts and (leg1_trains == 0 or leg2_trains == 0):
+            continue
+
+        detour_km = max(0.0, (d1 + d2) - direct_km)
+        has_both = 0 if (leg1_trains > 0 and leg2_trains > 0) else 1
+        rank_val = d1 * 1.15 + detour_km * 1.5 - min(20, leg2_trains) * 5.0
+        scored.append(((has_both, rank_val), hub))
+
+    scored.sort(key=lambda item: item[0])
+    chosen: list[Hub] = []
+    seen_city_count: dict[str, int] = {}
+    for _, hub in scored:
+        city_key = hub.city.strip().lower()
+        if seen_city_count.get(city_key, 0) >= 2:
+            continue
+        chosen.append(hub)
+        seen_city_count[city_key] = seen_city_count.get(city_key, 0) + 1
+        if len(chosen) >= max_hubs:
+            break
+    return chosen
+
+
+def _append_two_part_route(
+    candidates: list[RouteOption],
+    o_hub: Hub,
+    mid_hub: Hub,
+    d_hub: Hub,
+    first_mile_leg: LocalTransferLeg,
+    last_mile_leg: LocalTransferLeg,
+    leg1: TransitLeg,
+    leg2: TransitLeg,
+    wait_minutes: int,
+    max_budget_inr: float | None,
+    wl_fallback_rail: list[RouteOption] | None = None,
+) -> str:
+    """Assemble and append a 2-part rail RouteOption via mid_hub."""
+    if wait_minutes < MIN_CONNECTING_BUFFER_MINUTES or wait_minutes > MAX_CONNECTING_WAIT_MINUTES:
+        return "invalid_buffer"
+
+    total_cost = round(
+        first_mile_leg.cost_inr + leg1.cost_inr + leg2.cost_inr + last_mile_leg.cost_inr, 2
+    )
+    if max_budget_inr is not None and total_cost > max_budget_inr:
+        return "over_budget"
+
+    buffer_minutes = HUB_BUFFER_MINUTES["rail"]
+    total_duration = (
+        first_mile_leg.duration_minutes
+        + buffer_minutes
+        + leg1.duration_minutes
+        + wait_minutes
+        + leg2.duration_minutes
+        + last_mile_leg.duration_minutes
+    )
+    p1 = calculate_waitlist_penalty(leg1.availability)
+    p2 = calculate_waitlist_penalty(leg2.availability)
+    penalty = round(max(p1, p2) + 0.15 * min(p1, p2) + 0.08, 4)
+
+    option = RouteOption(
+        origin_hub=o_hub,
+        dest_hub=d_hub,
+        first_mile_leg=first_mile_leg,
+        transit_leg=leg1,
+        last_mile_leg=last_mile_leg,
+        transfer_hub=mid_hub,
+        connecting_leg=leg2,
+        transfer_buffer_minutes=wait_minutes,
+        buffer_minutes=buffer_minutes,
+        total_cost_inr=total_cost,
+        total_duration_minutes=total_duration,
+        waitlist_penalty=penalty,
+        score=0.0,
+        rank=0,
+    )
+    if not (is_viable_availability(leg1.availability) and is_viable_availability(leg2.availability)):
+        if (
+            wl_fallback_rail is not None
+            and leg1.availability.status_type != "REGRET"
+            and leg2.availability.status_type != "REGRET"
+        ):
+            wl_fallback_rail.append(option)
+        return "filtered_unviable"
+
+    candidates.append(option)
+    return "added"
+
+
+def _search_two_part_rail_routes(
+    origin_coords: tuple[float, float],
+    dest_coords: tuple[float, float],
+    origin_loc_name: str,
+    dest_loc_name: str,
+    included_origins: list[Hub],
+    included_dests: list[Hub],
+    all_hubs: list[Hub],
+    query_date: date,
+    ref_date: date,
+    trains: TrainProvider,
+    get_transfers: object,
+    effective_classes: tuple[str, ...],
+    max_classes_per_train: int | None,
+    strict_classes: bool,
+    max_budget_inr: float | None,
+    max_trains_total: int,
+    pace_rate_limit: bool,
+    candidates: list[RouteOption],
+    wl_fallback_rail: list[RouteOption],
+) -> tuple[int, int]:
+    """Search 2-part broken rail journeys via nearest major corridor hubs (>=90m buffer)."""
+    orig_rail = sorted(
+        [h for h in included_origins if h.mode == "rail"],
+        key=lambda h: (0 if h.tier == "major" else 1, h.distance_from_origin_km or 999.0),
+    )[:2]
+    dest_rail = sorted(
+        [h for h in included_dests if h.mode == "rail"],
+        key=lambda h: (0 if h.tier == "major" else 1, h.distance_from_destination_km or 999.0),
+    )[:2]
+    major_hubs = select_connecting_major_hubs(
+        origin_coords=origin_coords,
+        dest_coords=dest_coords,
+        origin_hubs=included_origins,
+        dest_hubs=included_dests,
+        all_hubs=all_hubs,
+        origin_city_name=origin_loc_name,
+        dest_city_name=dest_loc_name,
+        max_hubs=3,
+    )
+    if not orig_rail or not dest_rail or not major_hubs:
+        return (0, 0)
+
+    max_train_date = ref_date + timedelta(days=TRAIN_BOOKING_WINDOW_DAYS)
+    added_count = 0
+    filtered_count = 0
+    seen_keys: set[tuple[str, str, str, str, str, str, str]] = set()
+
+    def _collect_pair_legs(
+        o_hub: Hub,
+        mid_hub: Hub,
+        d_hub: Hub,
+        legs1: list[TransitLeg],
+        legs2_by_date: dict[date, list[TransitLeg]],
+    ) -> None:
+        nonlocal added_count, filtered_count
+        fm, lm = get_transfers(o_hub, d_hub)  # type: ignore[operator]
+        for leg1 in legs1:
+            if strict_classes and effective_classes and leg1.cabin_or_class not in effective_classes:
+                continue
+            arr1_dt = _leg1_arrival_datetime(query_date, leg1.departure_time, leg1.duration_minutes)
+            leg2_dates = [arr1_dt.date()]
+            if arr1_dt.hour >= 14:
+                leg2_dates.append(arr1_dt.date() + timedelta(days=1))
+            for leg2_date in leg2_dates:
+                for leg2 in legs2_by_date.get(leg2_date, ()):
+                    if strict_classes and effective_classes and leg2.cabin_or_class not in effective_classes:
+                        continue
+                    wait_min = _connection_wait_minutes(arr1_dt, leg2_date, leg2.departure_time)
+                    key = (
+                        o_hub.code,
+                        leg1.service_id,
+                        leg1.cabin_or_class,
+                        mid_hub.code,
+                        d_hub.code,
+                        leg2.service_id,
+                        leg2.cabin_or_class,
+                    )
+                    if key in seen_keys:
+                        continue
+                    status = _append_two_part_route(
+                        candidates,
+                        o_hub,
+                        mid_hub,
+                        d_hub,
+                        fm,
+                        lm,
+                        leg1,
+                        leg2,
+                        wait_min,
+                        max_budget_inr,
+                        wl_fallback_rail,
+                    )
+                    if status == "added":
+                        seen_keys.add(key)
+                        added_count += 1
+                    elif status == "filtered_unviable":
+                        seen_keys.add(key)
+                        filtered_count += 1
+
+    if hasattr(trains, "discover_trains") and hasattr(trains, "fetch_prioritized_batch"):
+        leg1_sched: dict[tuple[str, str], list[dict[str, object]]] = {}
+        needed_leg2_queries: dict[tuple[str, str, date], tuple[Hub, Hub, date]] = {}
+
+        for o_hub in orig_rail:
+            for mid_hub in major_hubs:
+                try:
+                    discovered1 = trains.discover_trains(  # type: ignore[attr-defined]
+                        o_hub,
+                        mid_hub,
+                        query_date,
+                        reference_date=ref_date,
+                        pace_rate_limit=pace_rate_limit,
+                    )
+                except RuntimeError:
+                    discovered1 = []
+                if not discovered1:
+                    continue
+                leg1_sched[(o_hub.code, mid_hub.code)] = discovered1
+                for tr1 in discovered1:
+                    arr1_dt = _leg1_arrival_datetime(
+                        query_date,
+                        str(tr1.get("dep_time") or "00:00"),
+                        int(tr1.get("duration_minutes") or 180),
+                    )
+                    cand_dates = [arr1_dt.date()]
+                    if arr1_dt.hour >= 14:
+                        cand_dates.append(arr1_dt.date() + timedelta(days=1))
+                    for d_hub in dest_rail:
+                        for c_date in cand_dates:
+                            if query_date <= c_date <= max_train_date:
+                                needed_leg2_queries[(mid_hub.code, d_hub.code, c_date)] = (
+                                    mid_hub,
+                                    d_hub,
+                                    c_date,
+                                )
+
+        leg2_sched: dict[tuple[str, str, date], list[dict[str, object]]] = {}
+        for q_key, (mid_hub, d_hub, c_date) in needed_leg2_queries.items():
+            try:
+                discovered2 = trains.discover_trains(  # type: ignore[attr-defined]
+                    mid_hub,
+                    d_hub,
+                    c_date,
+                    reference_date=ref_date,
+                    pace_rate_limit=pace_rate_limit,
+                )
+            except RuntimeError:
+                discovered2 = []
+            if discovered2:
+                leg2_sched[q_key] = discovered2
+
+        matched_pairs: list[
+            tuple[float, Hub, Hub, Hub, dict[str, object], dict[str, object], date, int]
+        ] = []
+        for o_hub in orig_rail:
+            for mid_hub in major_hubs:
+                for tr1 in leg1_sched.get((o_hub.code, mid_hub.code), ()):
+                    dur1 = int(tr1.get("duration_minutes") or 180)
+                    arr1_dt = _leg1_arrival_datetime(
+                        query_date, str(tr1.get("dep_time") or "00:00"), dur1
+                    )
+                    cand_dates = [arr1_dt.date()]
+                    if arr1_dt.hour >= 14:
+                        cand_dates.append(arr1_dt.date() + timedelta(days=1))
+                    for d_hub in dest_rail:
+                        for c_date in cand_dates:
+                            for tr2 in leg2_sched.get((mid_hub.code, d_hub.code, c_date), ()):
+                                dur2 = int(tr2.get("duration_minutes") or 180)
+                                wait_min = _connection_wait_minutes(
+                                    arr1_dt, c_date, str(tr2.get("dep_time") or "00:00")
+                                )
+                                if (
+                                    wait_min < MIN_CONNECTING_BUFFER_MINUTES
+                                    or wait_min > MAX_CONNECTING_WAIT_MINUTES
+                                ):
+                                    continue
+                                total_est = (
+                                    (o_hub.distance_from_origin_km or 0.0) * 2.0
+                                    + (d_hub.distance_from_destination_km or 0.0) * 3.0
+                                    + dur1
+                                    + wait_min
+                                    + dur2
+                                )
+                                matched_pairs.append(
+                                    (total_est, o_hub, mid_hub, d_hub, tr1, tr2, c_date, wait_min)
+                                )
+
+        matched_pairs.sort(key=lambda item: item[0])
+        matched_pairs = matched_pairs[:12]
+        if not matched_pairs:
+            return (0, 0)
+
+        fetch_cap = max(12, max_trains_total)
+        unique_fetches: dict[tuple[str, str, date, str], tuple[Hub, Hub, dict[str, object], date]] = {}
+        admitted_pairs = []
+        for entry in matched_pairs:
+            _, o_hub, mid_hub, d_hub, tr1, tr2, c_date, _ = entry
+            k1 = (o_hub.code, mid_hub.code, query_date, str(tr1.get("train_no") or ""))
+            k2 = (mid_hub.code, d_hub.code, c_date, str(tr2.get("train_no") or ""))
+            new_needed = int(k1 not in unique_fetches) + int(k2 not in unique_fetches)
+            if len(unique_fetches) + new_needed > fetch_cap and admitted_pairs:
+                break
+            unique_fetches[k1] = (o_hub, mid_hub, tr1, query_date)
+            unique_fetches[k2] = (mid_hub, d_hub, tr2, c_date)
+            admitted_pairs.append(entry)
+
+        by_date: dict[date, list[tuple[Hub, Hub, dict[str, object], float | None]]] = {}
+        for h_a, h_b, tr_d, t_date in unique_fetches.values():
+            by_date.setdefault(t_date, []).append((h_a, h_b, tr_d, max_budget_inr))
+
+        fetched_legs: dict[tuple[str, str, date, str], list[TransitLeg]] = {}
+        batch_params = inspect.signature(trains.fetch_prioritized_batch).parameters  # type: ignore[attr-defined]
+        batch_kwargs: dict[str, object] = {
+            "preferred_classes": effective_classes,
+            "pace_rate_limit": pace_rate_limit,
+        }
+        if "max_classes" in batch_params and max_classes_per_train is not None:
+            batch_kwargs["max_classes"] = max_classes_per_train
+        if "strict_classes" in batch_params:
+            batch_kwargs["strict_classes"] = strict_classes
+
+        for t_date, tasks in by_date.items():
+            try:
+                legs_out, _, _ = trains.fetch_prioritized_batch(  # type: ignore[attr-defined]
+                    tasks,
+                    t_date,
+                    **batch_kwargs,
+                )
+            except RuntimeError:
+                continue
+            for h_a, h_b, leg in legs_out:
+                fetched_legs.setdefault((h_a.code, h_b.code, t_date, leg.service_id), []).append(leg)
+
+        for _, o_hub, mid_hub, d_hub, tr1, tr2, c_date, _ in admitted_pairs:
+            t1_no = str(tr1.get("train_no") or "")
+            t2_no = str(tr2.get("train_no") or "")
+            legs1 = fetched_legs.get((o_hub.code, mid_hub.code, query_date, t1_no), [])
+            legs2 = fetched_legs.get((mid_hub.code, d_hub.code, c_date, t2_no), [])
+            if legs1 and legs2:
+                _collect_pair_legs(o_hub, mid_hub, d_hub, legs1, {c_date: legs2})
+        return (added_count, filtered_count)
+
+    # Generic TrainProvider fallback (MockTrainProvider / simple search_trains implementations)
+    for o_hub in orig_rail:
+        for mid_hub in major_hubs:
+            legs1 = _fetch_transit_legs(
+                o_hub,
+                mid_hub,
+                query_date,
+                trains,
+                flights=None,  # type: ignore[arg-type]
+                preferred_classes=effective_classes,
+                max_transit_fare_inr=max_budget_inr,
+                max_classes_per_train=max_classes_per_train,
+                strict_classes=strict_classes,
+            )
+            if not legs1:
+                continue
+            needed_dates: set[date] = set()
+            for leg1 in legs1:
+                arr1_dt = _leg1_arrival_datetime(
+                    query_date, leg1.departure_time, leg1.duration_minutes
+                )
+                for cand_date in (
+                    [arr1_dt.date(), arr1_dt.date() + timedelta(days=1)]
+                    if arr1_dt.hour >= 14
+                    else [arr1_dt.date()]
+                ):
+                    if query_date <= cand_date <= max_train_date:
+                        needed_dates.add(cand_date)
+            for d_hub in dest_rail:
+                legs2_by_date: dict[date, list[TransitLeg]] = {}
+                for leg2_date in sorted(needed_dates):
+                    legs2_by_date[leg2_date] = _fetch_transit_legs(
+                        mid_hub,
+                        d_hub,
+                        leg2_date,
+                        trains,
+                        flights=None,  # type: ignore[arg-type]
+                        preferred_classes=effective_classes,
+                        max_transit_fare_inr=max_budget_inr,
+                        max_classes_per_train=max_classes_per_train,
+                        strict_classes=strict_classes,
+                    )
+                _collect_pair_legs(o_hub, mid_hub, d_hub, legs1, legs2_by_date)
+    return (added_count, filtered_count)
 
 
 def _train_proximity_rank(o_hub: Hub, d_hub: Hub, train: dict[str, object]) -> float:
@@ -730,6 +1183,40 @@ def optimize_routes(
                 == "filtered_unviable"
             ):
                 filtered_unviable += 1
+
+    rail_count = sum(1 for r in candidates if r.transit_leg.mode == "rail")
+    if (
+        rail_count < MIN_RAIL_RESULTS
+        and trains_within_window
+        and effective_mode_filter != "flight"
+        and rail_ready
+    ):
+        two_part_added, two_part_filtered = _search_two_part_rail_routes(
+            origin_coords=origin_coords,
+            dest_coords=dest_coords,
+            origin_loc_name=origin_loc.name,
+            dest_loc_name=dest_loc.name,
+            included_origins=included_origins,
+            included_dests=included_dests,
+            all_hubs=all_hubs,
+            query_date=query_date,
+            ref_date=ref_date,
+            trains=trains,
+            get_transfers=_get_transfers,
+            effective_classes=effective_classes,
+            max_classes_per_train=max_classes_per_train,
+            strict_classes=strict_classes,
+            max_budget_inr=max_budget_inr,
+            max_trains_total=max_trains_total,
+            pace_rate_limit=pace_rate_limit,
+            candidates=candidates,
+            wl_fallback_rail=wl_fallback_rail,
+        )
+        filtered_unviable += two_part_filtered
+        if two_part_added > 0:
+            warnings.append(
+                f"Direct viable rail routes < {MIN_RAIL_RESULTS}; added {two_part_added} broken 2-part rail route(s) via major hubs (≥{MIN_CONNECTING_BUFFER_MINUTES}m buffer)."
+            )
 
     rail_count = sum(1 for r in candidates if r.transit_leg.mode == "rail")
     if rail_count < MIN_RAIL_RESULTS and wl_fallback_rail:

@@ -272,10 +272,11 @@ def test_live_provider_stubs_require_credentials(monkeypatch: pytest.MonkeyPatch
     assert isinstance(train_provider, IrctcDevTrainProvider)
     assert isinstance(flight_provider, IgnavFlightProvider)
 
+    future_date = date.today() + timedelta(days=5)
     with pytest.raises(RuntimeError, match="IRCTC_DEV_API_KEY"):
-        train_provider.search_trains(rail_hubs["CDG"], rail_hubs["LKO"], date(2026, 12, 10))
+        train_provider.search_trains(rail_hubs["CDG"], rail_hubs["LKO"], future_date)
     with pytest.raises(RuntimeError, match="IGNAV_API_KEY"):
-        flight_provider.search_flights(flight_hubs["IXC"], flight_hubs["LKO"], date(2026, 12, 10))
+        flight_provider.search_flights(flight_hubs["IXC"], flight_hubs["LKO"], future_date)
 
 
 def test_first_mile_and_last_mile_rates() -> None:
@@ -1468,13 +1469,16 @@ def test_expanded_tier2_cities_and_hubs_supported() -> None:
 
 
 def test_gui_city_filter_and_dark_theme() -> None:
-    """GUI city search prioritizes prefix matches and provides dark/light theme palettes."""
+    """GUI city search prioritizes prefix matches, uses readable class presets, and defines dark/light palettes."""
     import gui
 
     cities = ["New Delhi", "Kanpur", "Kochi", "Muzaffarpur", "Meerut", "Ajmer"]
     assert gui.filter_cities(cities, "") == cities
     assert gui.filter_cities(cities, "ka") == ["Kanpur"]
     assert gui.filter_cities(cities, "me") == ["Meerut", "Ajmer"]
+    assert gui.parse_class_choice("SL+3AC") == (("3A", "SL"), 2, False)
+    assert gui.parse_class_choice("SL+3AC+2AC") == (("3A", "SL", "2A"), 3, False)
+    assert gui.parse_class_choice("Auto (Best 1)") == (None, 1, False)
     assert set(gui.THEMES.keys()) == {"dark", "light"}
     for mode in ("dark", "light"):
         assert {"bg", "surface", "fg", "accent", "avl_bg", "danger_bg"}.issubset(gui.THEMES[mode].keys())
@@ -1487,3 +1491,301 @@ def test_default_transport_mode_is_rail() -> None:
 
     assert gui.DEFAULT_TRANSPORT_MODE == "rail"
     assert main.parse_args([]).mode == "rail"
+
+
+def test_two_part_broken_rail_fallback_via_major_hub_with_90m_buffer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When direct viable rail < 6, break journey via nearest major hub with >=90m transfer buffer."""
+    import gui
+    from optimizer import select_connecting_major_hubs
+
+    monkeypatch.delenv("IGNAV_API_KEY", raising=False)
+    monkeypatch.setenv("USE_LOCAL_RAILWAYS_DB", "false")
+
+    hub_provider = CSVHubProvider()
+    cdg_city = hub_provider.resolve_city("Chandigarh")
+    hyd_city = hub_provider.resolve_city("Hyderabad")
+    all_hubs = hub_provider.load_hubs()
+    inc_o, _ = filter_hubs_within_radius(
+        (cdg_city.latitude, cdg_city.longitude), all_hubs, 80.0, side="origin"
+    )
+    inc_d, _ = filter_hubs_within_radius(
+        (hyd_city.latitude, hyd_city.longitude), all_hubs, 80.0, side="destination"
+    )
+    major_hubs = select_connecting_major_hubs(
+        origin_coords=(cdg_city.latitude, cdg_city.longitude),
+        dest_coords=(hyd_city.latitude, hyd_city.longitude),
+        origin_hubs=inc_o,
+        dest_hubs=inc_d,
+        all_hubs=all_hubs,
+        origin_city_name=cdg_city.name,
+        dest_city_name=hyd_city.name,
+        max_hubs=3,
+    )
+    assert any(h.city == "Delhi" for h in major_hubs)
+
+    seen_search_pairs: list[tuple[str, str, str]] = []
+
+    def fake_irctc(url: str, _headers: dict[str, str], _timeout: float) -> dict:
+        if "/api/v1/trains/search" in url:
+            from urllib.parse import parse_qs, urlparse
+
+            qs = parse_qs(urlparse(url).query)
+            frm = qs["from"][0]
+            to = qs["to"][0]
+            dt = qs["date"][0]
+            seen_search_pairs.append((frm, to, dt))
+            if frm == "CDG" and to == "NDLS":
+                return {
+                    "success": True,
+                    "data": [
+                        {
+                            "trainNo": "12012",
+                            "trainName": "Kalka Shatabdi",
+                            "fromStation": "CDG",
+                            "toStation": "NDLS",
+                            "departure": "18:20",
+                            "arrival": "21:50",
+                            "durationMin": 210,  # arrives NDLS 21:50 same day
+                            "classes": ["CC"],
+                        }
+                    ],
+                }
+            if frm == "NDLS" and to == "SC":
+                return {
+                    "success": True,
+                    "data": [
+                        {
+                            "trainNo": "12799",
+                            "trainName": "Too Close Conn",
+                            "fromStation": "NDLS",
+                            "toStation": "SC",
+                            "departure": "22:55" if dt == "2026-12-25" else "05:00",
+                            "arrival": "21:00",
+                            "durationMin": 1325,
+                            "classes": ["3A"],
+                        },
+                        {
+                            "trainNo": "12724",
+                            "trainName": "Telangana Express",
+                            "fromStation": "NDLS",
+                            "toStation": "SC",
+                            "departure": "23:30" if dt == "2026-12-25" else "06:15",
+                            "arrival": "22:15",
+                            "durationMin": 1365,
+                            "classes": ["3A"],
+                        },
+                    ],
+                }
+            return {"success": True, "data": []}
+        if "/availability" in url:
+            tid = url.split("/trains/")[1].split("/")[0]
+            # 12724 on 2026-12-25 leaves at 23:30 (100m buffer >= 90m) and on 2026-12-26 at 06:15 (505m buffer)
+            status = "AVAILABLE-0014" if tid in {"12012", "12724"} else "REGRET"
+            return {
+                "success": True,
+                "availability": [
+                    {"date": "2026-12-25", "status": status},
+                    {"date": "2026-12-26", "status": status},
+                ],
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    mem_cache = DiskResponseCache(":memory:")
+    trains_prov = IrctcDevTrainProvider(
+        api_key="irctc-dev-key",
+        max_trains_per_pair=6,
+        max_classes_per_train=1,
+        max_trains_total=20,
+        requests_per_minute=0,
+        cache=mem_cache,
+        request_fn=fake_irctc,
+    )
+    res = optimize_routes(
+        origin_city="Chandigarh",
+        destination_city="Hyderabad",
+        travel_date=date(2026, 12, 25),
+        mode_filter="rail",
+        train_provider=trains_prov,
+        flight_provider=IgnavFlightProvider(api_key=""),
+        reference_date=date(2026, 12, 6),
+    )
+
+    broken = [r for r in res.routes if r.transfer_hub is not None and r.connecting_leg is not None]
+    assert len(broken) >= 1
+    assert all(r.transfer_buffer_minutes >= 90 for r in broken)
+    # 12799 on 2026-12-25 had only 65m buffer (< 90m), so it must NOT pair with 12012 on 2026-12-25
+    assert all(
+        not (r.connecting_leg.service_id == "12799" and r.transfer_buffer_minutes < 90)
+        for r in broken
+        if r.connecting_leg
+    )
+    first_broken = broken[0]
+    assert first_broken.origin_hub.code == "CDG"
+    assert first_broken.transfer_hub and first_broken.transfer_hub.code == "NDLS"
+    assert first_broken.connecting_leg and first_broken.connecting_leg.service_id == "12724"
+    assert any("broken 2-part rail route(s)" in w for w in res.warnings)
+
+    row_cells = gui.format_route_row(first_broken)
+    assert "NDLS" in row_cells[1]
+    assert row_cells[2] == "Rail (2-leg)"
+    breakdown = gui.format_route_breakdown(first_broken)
+    assert "Hub Wait (NDLS)" in breakdown
+    card_2leg = gui.format_route_card_data(first_broken)
+    assert card_2leg["corridor"] == "CDG → NDLS → SC"
+    assert "₹" in str(card_2leg["price_time"])
+    assert len(card_2leg["train_lines"]) == 5  # Train 1, leg1 stations, transfer wait, Train 2, leg2 stations
+    joined_lines = " ".join(str(t[0]) for t in card_2leg["train_lines"])
+    assert "Chandigarh Junction" in joined_lines
+    assert "New Delhi Railway Station" in joined_lines
+    assert "Secunderabad Junction" in joined_lines
+    assert len(card_2leg["avail_pills"]) == 2
+    assert len(card_2leg["breakdown_lines"]) == 6
+    mem_cache.close()
+
+    # Now verify 2-part fallback is NOT triggered when >= 6 direct viable trains exist
+    hub_search_called = False
+
+    def fake_direct_six(url: str, _headers: dict[str, str], _timeout: float) -> dict:
+        nonlocal hub_search_called
+        if "/api/v1/trains/search" in url:
+            if "from=CDG" in url and ("to=SC" in url or "to=HYB" in url):
+                to_code = "SC" if "to=SC" in url else "HYB"
+                return {
+                    "success": True,
+                    "data": [
+                        {
+                            "trainNo": f"300{i}",
+                            "trainName": f"Direct Exp {i}",
+                            "fromStation": "CDG",
+                            "toStation": to_code,
+                            "departure": f"{6 + i:02d}:00",
+                            "arrival": "12:00",
+                            "durationMin": 1500,
+                            "classes": ["3A"],
+                        }
+                        for i in range(6)
+                    ],
+                }
+            if "to=NDLS" in url or "from=NDLS" in url:
+                hub_search_called = True
+            return {"success": True, "data": []}
+        if "/availability" in url:
+            return {
+                "success": True,
+                "availability": [{"date": "2026-12-25", "status": "AVAILABLE-0020"}],
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    mem_cache2 = DiskResponseCache(":memory:")
+    trains_direct = IrctcDevTrainProvider(
+        api_key="irctc-dev-key",
+        max_trains_per_pair=6,
+        max_classes_per_train=1,
+        max_trains_total=20,
+        requests_per_minute=0,
+        cache=mem_cache2,
+        request_fn=fake_direct_six,
+    )
+    res_direct = optimize_routes(
+        origin_city="Chandigarh",
+        destination_city="Hyderabad",
+        travel_date=date(2026, 12, 25),
+        mode_filter="rail",
+        train_provider=trains_direct,
+        flight_provider=IgnavFlightProvider(api_key=""),
+        reference_date=date(2026, 12, 6),
+    )
+    assert len(res_direct.routes) == 6
+    assert hub_search_called is False
+    assert all(r.transfer_hub is None for r in res_direct.routes)
+    mem_cache2.close()
+
+
+def test_direct_routes_always_rank_above_broken_two_leg_routes() -> None:
+    """Direct routes always outrank broken 2-leg routes regardless of cost, time, or preference."""
+    from models import LocalTransferLeg, RouteOption, TransitLeg
+    from optimizer import score_routes
+
+    hubs = {h.code: h for h in CSVHubProvider().load_hubs() if h.mode == "rail"}
+    fm = LocalTransferLeg(
+        hub_code="CDG", direction="first_mile", road_distance_km=5.0, duration_minutes=15, cost_inr=20.0, rate_per_km=4.0
+    )
+    lm = LocalTransferLeg(
+        hub_code="SC", direction="last_mile", road_distance_km=5.0, duration_minutes=15, cost_inr=20.0, rate_per_km=4.0
+    )
+    # Direct route is costlier, slower, and waitlisted
+    direct = RouteOption(
+        origin_hub=hubs["CDG"],
+        dest_hub=hubs["SC"],
+        first_mile_leg=fm,
+        transit_leg=TransitLeg(
+            mode="rail",
+            operator="IR",
+            service_id="19999",
+            service_name="Direct Exp",
+            origin_hub_code="CDG",
+            destination_code="SC",
+            departure_time="08:00",
+            arrival_time="14:00",
+            duration_minutes=1800,
+            cost_inr=3000.0,
+            availability=AvailabilityStatus.waitlist(25, "GNWL"),
+            cabin_or_class="3A",
+        ),
+        last_mile_leg=lm,
+        buffer_minutes=20,
+        total_cost_inr=3040.0,
+        total_duration_minutes=1850,
+        waitlist_penalty=0.8125,
+        score=0.0,
+    )
+    # Broken 2-leg route is much cheaper, faster, and confirmed AVL
+    broken = RouteOption(
+        origin_hub=hubs["CDG"],
+        dest_hub=hubs["SC"],
+        transfer_hub=hubs["NDLS"],
+        first_mile_leg=fm,
+        last_mile_leg=lm,
+        transit_leg=TransitLeg(
+            mode="rail",
+            operator="IR",
+            service_id="12012",
+            service_name="Leg 1",
+            origin_hub_code="CDG",
+            destination_code="NDLS",
+            departure_time="08:00",
+            arrival_time="11:00",
+            duration_minutes=180,
+            cost_inr=200.0,
+            availability=AvailabilityStatus.available(50),
+            cabin_or_class="CC",
+        ),
+        connecting_leg=TransitLeg(
+            mode="rail",
+            operator="IR",
+            service_id="12724",
+            service_name="Leg 2",
+            origin_hub_code="NDLS",
+            destination_code="SC",
+            departure_time="12:40",
+            arrival_time="22:00",
+            duration_minutes=560,
+            cost_inr=400.0,
+            availability=AvailabilityStatus.available(50),
+            cabin_or_class="3A",
+        ),
+        transfer_buffer_minutes=100,
+        buffer_minutes=20,
+        total_cost_inr=640.0,
+        total_duration_minutes=890,
+        waitlist_penalty=0.08,
+        score=0.0,
+    )
+
+    for pref in ("balanced", "cheapest", "fastest", "reliable"):
+        ranked = score_routes([broken, direct], preference=pref)  # type: ignore[arg-type]
+        assert ranked[0].transit_leg.service_id == "19999"
+        assert ranked[0].transfer_hub is None
+        assert ranked[1].transfer_hub is not None and ranked[1].transfer_hub.code == "NDLS"

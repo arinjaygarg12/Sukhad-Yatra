@@ -121,13 +121,16 @@ class TransitLeg(BaseModel):
 
 
 class RouteOption(BaseModel):
-    """Scored 3-leg door-to-door route (first-mile + main leg + last-mile)."""
+    """Scored 3-leg (or 2-part broken rail) door-to-door route."""
 
     origin_hub: Hub
     dest_hub: Hub
     first_mile_leg: LocalTransferLeg
     transit_leg: TransitLeg
     last_mile_leg: LocalTransferLeg
+    transfer_hub: Hub | None = None
+    connecting_leg: TransitLeg | None = None
+    transfer_buffer_minutes: int = Field(default=0, ge=0)
     buffer_minutes: int = Field(ge=0)
     total_cost_inr: float = Field(ge=0.0)
     total_duration_minutes: int = Field(gt=0)

@@ -209,27 +209,54 @@ def build_routes_table(routes: list[RouteOption]) -> Table:
         fm = route.first_mile_leg
         lm = route.last_mile_leg
         leg = route.transit_leg
-        mode_tag = "[blue]TRAIN[/]" if leg.mode == "rail" else "[magenta]FLIGHT[/]"
+        leg2 = route.connecting_leg
+        if route.transfer_hub is not None and leg2 is not None:
+            mid = route.transfer_hub
+            corridor_cell = (
+                f"[bold]{o_hub.code}→{mid.code}→{d_hub.code}[/]\n"
+                f"[dim]{o_hub.distance_from_origin_km:.0f}km / {d_hub.distance_from_destination_km:.0f}km[/]"
+            )
+            service_cell = (
+                f"[blue]RAIL 2-LEG[/] [bold]{leg.service_id}→{leg2.service_id}[/] · "
+                f"{leg.cabin_or_class}+{leg2.cabin_or_class}\n"
+                f"Via {mid.name} ({mid.code}) · wait {format_duration(route.transfer_buffer_minutes)}\n"
+                f"[dim]{o_hub.name} ({leg.origin_hub_code}) {leg.departure_time}→{mid.name} ({mid.code}) {leg.arrival_time} | "
+                f"{mid.name} ({mid.code}) {leg2.departure_time}→{d_hub.name} ({leg2.destination_code}) {leg2.arrival_time}[/]"
+            )
+            main_cost = leg.cost_inr + leg2.cost_inr
+            main_dur = leg.duration_minutes + leg2.duration_minutes
+            main_leg_cell = (
+                f"₹{main_cost:,.0f}\n"
+                f"[dim]{format_duration(main_dur)} +{route.transfer_buffer_minutes}m wait[/]"
+            )
+            status_cell = Text.assemble(
+                format_status_text(leg.availability),
+                (" / ", "dim"),
+                format_status_text(leg2.availability),
+            )
+        else:
+            mode_tag = "[blue]TRAIN[/]" if leg.mode == "rail" else "[magenta]FLIGHT[/]"
+            corridor_cell = (
+                f"[bold]{o_hub.code}→{d_hub.code}[/]\n"
+                f"[dim]{o_hub.distance_from_origin_km:.0f}km / {d_hub.distance_from_destination_km:.0f}km[/]"
+            )
+            service_cell = (
+                f"{mode_tag} [bold]{leg.service_id}[/] · {leg.cabin_or_class}\n"
+                f"{leg.service_name}\n"
+                f"[dim]{o_hub.name} ({leg.origin_hub_code}) {leg.departure_time} → {d_hub.name} ({leg.destination_code}) {leg.arrival_time}[/]"
+            )
+            main_leg_cell = (
+                f"₹{leg.cost_inr:,.0f}\n"
+                f"[dim]{format_duration(leg.duration_minutes)} +{route.buffer_minutes}m[/]"
+            )
+            status_cell = format_status_text(leg.availability)
 
-        corridor_cell = (
-            f"[bold]{o_hub.code}→{d_hub.code}[/]\n"
-            f"[dim]{o_hub.distance_from_origin_km:.0f}km / {d_hub.distance_from_destination_km:.0f}km[/]"
-        )
-        service_cell = (
-            f"{mode_tag} [bold]{leg.service_id}[/] · {leg.cabin_or_class}\n"
-            f"{leg.service_name}\n"
-            f"[dim]{leg.origin_hub_code} {leg.departure_time} → {leg.destination_code} {leg.arrival_time}[/]"
-        )
         local_cost = fm.cost_inr + lm.cost_inr
         local_km = fm.road_distance_km + lm.road_distance_km
         local_min = fm.duration_minutes + lm.duration_minutes
         local_cell = (
             f"₹{local_cost:,.0f}\n"
             f"[dim]{fm.cost_inr:,.0f}+{lm.cost_inr:,.0f} · {local_km:.0f}km ({format_duration(local_min)})[/]"
-        )
-        main_leg_cell = (
-            f"₹{leg.cost_inr:,.0f}\n"
-            f"[dim]{format_duration(leg.duration_minutes)} +{route.buffer_minutes}m[/]"
         )
         total_time_cell = f"[bold]{format_duration(route.total_duration_minutes)}[/]"
         rank_style = "bold green" if route.rank == 1 else "bold"
@@ -241,7 +268,7 @@ def build_routes_table(routes: list[RouteOption]) -> Table:
             service_cell,
             local_cell,
             main_leg_cell,
-            format_status_text(leg.availability),
+            status_cell,
             f"₹{route.total_cost_inr:,.0f}",
             total_time_cell,
             f"[{score_style}]{route.score:.3f}[/]",
