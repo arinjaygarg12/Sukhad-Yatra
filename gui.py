@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import calendar
 import ctypes
+import json
 import sys
 import threading
+import time
 import tkinter as tk
 from datetime import date, timedelta
+from pathlib import Path
 from tkinter import messagebox, ttk
 
 from typing import Callable
@@ -17,6 +20,7 @@ import httpx
 from config import (
     APP_CLIENT_TOKEN,
     BACKEND_URL,
+    CACHE_DIR,
     DEFAULT_DEST_RADIUS_KM,
     DEFAULT_DESTINATION_CITY,
     DEFAULT_ORIGIN_CITY,
@@ -31,6 +35,75 @@ from config import (
 from models import AvailabilityStatus, OptimizationResult, PreferenceMode, RouteOption, TransportMode
 from optimizer import optimize_routes
 from providers import get_flight_provider, get_hub_provider, get_train_provider
+
+
+BACKEND_WAKE_COOLDOWN_SECONDS = 15 * 60
+BACKEND_STATE_PATH = CACHE_DIR / "backend_state.json"
+
+
+def load_last_backend_call_ts(state_path: Path = BACKEND_STATE_PATH) -> float | None:
+    """Return Unix timestamp of the most recent backend call, or None if unavailable."""
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        val = float(data.get("last_call_ts"))
+        return val if val > 0 else None
+    except Exception:
+        return None
+
+
+def record_backend_call_ts(
+    ts: float | None = None,
+    state_path: Path = BACKEND_STATE_PATH,
+) -> None:
+    """Persist the Unix timestamp of the most recent backend call locally."""
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"last_call_ts": float(time.time() if ts is None else ts)}
+        state_path.write_text(json.dumps(payload), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def should_wake_backend(
+    now_ts: float | None = None,
+    cooldown_seconds: int = BACKEND_WAKE_COOLDOWN_SECONDS,
+    state_path: Path = BACKEND_STATE_PATH,
+) -> bool:
+    """Return True if no backend call was recorded within the last cooldown_seconds."""
+    last = load_last_backend_call_ts(state_path)
+    if last is None:
+        return True
+    now = time.time() if now_ts is None else now_ts
+    return (now - last) >= cooldown_seconds
+
+
+def wake_backend_if_needed(
+    backend_url: str,
+    cooldown_seconds: int = BACKEND_WAKE_COOLDOWN_SECONDS,
+    state_path: Path = BACKEND_STATE_PATH,
+    now_ts: float | None = None,
+    client: httpx.Client | None = None,
+) -> bool:
+    """Silently ping GET {backend_url}/health if last call was >= 15 mins ago."""
+    base = backend_url.strip().rstrip("/")
+    if not base:
+        return False
+    now = time.time() if now_ts is None else now_ts
+    if not should_wake_backend(now_ts=now, cooldown_seconds=cooldown_seconds, state_path=state_path):
+        return False
+
+    url = f"{base}/health"
+    try:
+        if client is not None:
+            resp = client.get(url, timeout=60.0)
+        else:
+            resp = httpx.get(url, timeout=60.0)
+        if resp.status_code < 500:
+            record_backend_call_ts(ts=now, state_path=state_path)
+            return True
+    except httpx.HTTPError:
+        return False
+    return False
 
 
 def fetch_routes_from_backend(
@@ -82,6 +155,7 @@ def fetch_routes_from_backend(
         raise RuntimeError(f"Could not reach backend server: {exc}") from exc
 
     if resp.status_code >= 400:
+        record_backend_call_ts()
         detail = ""
         try:
             detail = str(resp.json().get("detail") or "")
@@ -89,6 +163,7 @@ def fetch_routes_from_backend(
             detail = resp.text[:200]
         raise RuntimeError(f"Backend error (HTTP {resp.status_code}): {detail or resp.reason_phrase}")
 
+    record_backend_call_ts()
     return OptimizationResult.model_validate(resp.json())
 
 
@@ -1357,6 +1432,12 @@ class JourneyOptimizerApp:
         self.detail_var = tk.StringVar(value="")
 
         self._build_layout()
+        if BACKEND_URL and not self.use_mock_var.get():
+            threading.Thread(
+                target=wake_backend_if_needed,
+                args=(BACKEND_URL,),
+                daemon=True,
+            ).start()
 
     def _sync_cta_label(self) -> None:
         m = self.mode_var.get()

@@ -28,7 +28,7 @@ from providers import (
     CSVHubProvider,
     DiskResponseCache,
     IgnavFlightProvider,
-    IrctcDevTrainProvider,
+    LiveRailTrainProvider,
     LocalRailwayCatalog,
     MockFlightProvider,
     MockTrainProvider,
@@ -260,7 +260,7 @@ def test_parse_travel_date_input_formats() -> None:
 
 def test_live_provider_stubs_require_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     """Live provider stubs surface clear errors when credentials are missing."""
-    monkeypatch.delenv("IRCTC_DEV_API_KEY", raising=False)
+    monkeypatch.delenv("RAIL_API_KEY", raising=False)
     monkeypatch.delenv("IGNAV_API_KEY", raising=False)
 
     provider = CSVHubProvider()
@@ -269,11 +269,11 @@ def test_live_provider_stubs_require_credentials(monkeypatch: pytest.MonkeyPatch
 
     train_provider = get_train_provider(force_mock=False)
     flight_provider = get_flight_provider(force_mock=False)
-    assert isinstance(train_provider, IrctcDevTrainProvider)
+    assert isinstance(train_provider, LiveRailTrainProvider)
     assert isinstance(flight_provider, IgnavFlightProvider)
 
     future_date = date.today() + timedelta(days=5)
-    with pytest.raises(RuntimeError, match="IRCTC_DEV_API_KEY"):
+    with pytest.raises(RuntimeError, match="RAIL_API_KEY"):
         train_provider.search_trains(rail_hubs["CDG"], rail_hubs["LKO"], future_date)
     with pytest.raises(RuntimeError, match="IGNAV_API_KEY"):
         flight_provider.search_flights(flight_hubs["IXC"], flight_hubs["LKO"], future_date)
@@ -328,7 +328,7 @@ def test_live_providers_are_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """Live API providers are selected by default when USE_MOCK_PROVIDERS is unset."""
     monkeypatch.delenv("USE_MOCK_PROVIDERS", raising=False)
     assert use_mock_providers() is False
-    assert isinstance(get_train_provider(), IrctcDevTrainProvider)
+    assert isinstance(get_train_provider(), LiveRailTrainProvider)
     assert isinstance(get_flight_provider(), IgnavFlightProvider)
 
 
@@ -395,10 +395,10 @@ def test_query_driven_pair_selection_avoids_cartesian_bloat() -> None:
     assert len([1 for o, _ in fastest_pairs if o.mode == "rail"]) <= 2
 
 
-def test_irctc_dev_provider_live_pipeline_and_14day_disk_cache(
+def test_rail_api_provider_live_pipeline_and_14day_disk_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """IrctcDevTrainProvider uses trains/search, fare?class=all, 14-day availability & cache."""
+    """LiveRailTrainProvider uses trains/search, fare?class=all, 14-day availability & cache."""
     monkeypatch.delenv("IGNAV_API_KEY", raising=False)
 
     today = date(2026, 12, 6)
@@ -407,7 +407,7 @@ def test_irctc_dev_provider_live_pipeline_and_14day_disk_cache(
     calls: list[str] = []
 
     def fake_http_get(url: str, headers: dict[str, str], _timeout: float) -> dict:
-        assert headers["x-api-key"] == "irctc-dev-key"
+        assert headers["x-api-key"] == "rail-api-key"
         calls.append(url)
         if "/api/v1/trains/search" in url:
             if "from=CNB" in url and "to=KOTA" in url:
@@ -458,8 +458,8 @@ def test_irctc_dev_provider_live_pipeline_and_14day_disk_cache(
         raise AssertionError(f"Unexpected URL: {url}")
 
     mem_cache = DiskResponseCache(":memory:")
-    live_trains = IrctcDevTrainProvider(
-        api_key="irctc-dev-key",
+    live_trains = LiveRailTrainProvider(
+        api_key="rail-api-key",
         preferred_classes=("3A", "SL", "2A"),
         max_classes_per_train=2,
         max_workers=1,
@@ -519,7 +519,7 @@ def test_irctc_dev_provider_live_pipeline_and_14day_disk_cache(
 def test_local_railway_catalog_and_availability_only_live_calls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With data/railways.db, IrctcDevTrainProvider only calls /availability (0 search/fare calls)."""
+    """With data/railways.db, LiveRailTrainProvider only calls /availability (0 search/fare calls)."""
     monkeypatch.delenv("IGNAV_API_KEY", raising=False)
 
     catalog = LocalRailwayCatalog()
@@ -544,7 +544,7 @@ def test_local_railway_catalog_and_availability_only_live_calls(
     calls: list[str] = []
 
     def avail_only_http(url: str, headers: dict[str, str], _timeout: float) -> dict:
-        assert headers["x-api-key"] == "irctc-dev-key"
+        assert headers["x-api-key"] == "rail-api-key"
         assert "/availability" in url
         assert "/trains/search" not in url
         assert "/fare" not in url
@@ -555,8 +555,8 @@ def test_local_railway_catalog_and_availability_only_live_calls(
         }
 
     mem_cache = DiskResponseCache(":memory:")
-    live_trains = IrctcDevTrainProvider(
-        api_key="irctc-dev-key",
+    live_trains = LiveRailTrainProvider(
+        api_key="rail-api-key",
         preferred_classes=("3A", "SL"),
         max_trains_per_pair=2,
         max_classes_per_train=2,
@@ -592,7 +592,7 @@ def test_kanpur_to_kota_live_search_finds_all_4_trains_within_10_rpm(
 
     calls: list[str] = []
 
-    def fake_irctc_dev(url: str, _headers: dict[str, str], _timeout: float) -> dict:
+    def fake_rail_api(url: str, _headers: dict[str, str], _timeout: float) -> dict:
         calls.append(url)
         if "/api/v1/trains/search" in url:
             if "from=CNB" in url and "to=KOTA" in url:
@@ -622,14 +622,14 @@ def test_kanpur_to_kota_live_search_finds_all_4_trains_within_10_rpm(
         raise AssertionError(f"Unexpected URL: {url}")
 
     mem_cache = DiskResponseCache(":memory:")
-    live_trains = IrctcDevTrainProvider(
-        api_key="irctc-dev-key",
+    live_trains = LiveRailTrainProvider(
+        api_key="rail-api-key",
         preferred_classes=("3A", "SL", "2A"),
         max_classes_per_train=1,
         max_trains_total=20,
         requests_per_minute=10,
         cache=mem_cache,
-        request_fn=fake_irctc_dev,
+        request_fn=fake_rail_api,
     )
     assert live_trains.use_local_catalog is False
 
@@ -751,11 +751,11 @@ def test_live_mode_errors_clearly_when_both_keys_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """optimize_routes raises a clear RuntimeError if live mode has zero API keys."""
-    monkeypatch.delenv("IRCTC_DEV_API_KEY", raising=False)
+    monkeypatch.delenv("RAIL_API_KEY", raising=False)
     monkeypatch.delenv("IGNAV_API_KEY", raising=False)
     monkeypatch.setenv("USE_MOCK_PROVIDERS", "false")
 
-    with pytest.raises(RuntimeError, match="IRCTC_DEV_API_KEY"):
+    with pytest.raises(RuntimeError, match="RAIL_API_KEY"):
         optimize_routes(travel_date=date.today() + timedelta(days=5))
 
 
@@ -785,8 +785,8 @@ def test_rate_limit_10_nearest_first_20_cap_and_paced_continuation(
             mem_cache._conn.execute("DELETE FROM rate_log")
             mem_cache._conn.commit()
 
-    live_trains = IrctcDevTrainProvider(
-        api_key="irctc-dev-key",
+    live_trains = LiveRailTrainProvider(
+        api_key="rail-api-key",
         preferred_classes=("3A",),
         max_trains_per_pair=6,
         max_classes_per_train=1,
@@ -850,15 +850,15 @@ def test_http_429_returns_partial_results_cleanly(
     def flaky_http(_url: str, _headers: dict[str, str], _timeout: float) -> dict:
         counter["n"] += 1
         if counter["n"] >= 3:
-            raise RuntimeError("irctc.dev credit/rate limit reached (HTTP 429): Max 10 requests/minute")
+            raise RuntimeError("rail API credit/rate limit reached (HTTP 429): Max 10 requests/minute")
         return {
             "success": True,
             "availability": [{"date": "2026-12-12", "status": "AVAILABLE-0009"}],
         }
 
     mem_cache = DiskResponseCache(":memory:")
-    live_trains = IrctcDevTrainProvider(
-        api_key="irctc-dev-key",
+    live_trains = LiveRailTrainProvider(
+        api_key="rail-api-key",
         preferred_classes=("3A",),
         max_trains_per_pair=4,
         max_classes_per_train=1,
@@ -884,16 +884,16 @@ def test_http_429_returns_partial_results_cleanly(
     mem_cache.close()
 
 
-def test_irctc_dev_camel_case_search_schema_day_offset_and_unreserved_filter(
+def test_rail_api_camel_case_search_schema_day_offset_and_unreserved_filter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Live irctc.dev trainNo/departure/runningDays list + day offset + UNRESERVED filter."""
+    """Live rail API trainNo/departure/runningDays list + day offset + UNRESERVED filter."""
     monkeypatch.delenv("IGNAV_API_KEY", raising=False)
     monkeypatch.setenv("USE_LOCAL_RAILWAYS_DB", "false")
 
     avail_trains_called: list[str] = []
 
-    def fake_irctc_dev(url: str, _headers: dict[str, str], _timeout: float) -> dict:
+    def fake_rail_api(url: str, _headers: dict[str, str], _timeout: float) -> dict:
         if "/api/v1/trains/search" in url:
             if "from=CNB" in url and "to=KOTA" in url:
                 return {
@@ -976,15 +976,15 @@ def test_irctc_dev_camel_case_search_schema_day_offset_and_unreserved_filter(
         raise AssertionError(f"Unexpected URL: {url}")
 
     mem_cache = DiskResponseCache(":memory:")
-    live_trains = IrctcDevTrainProvider(
-        api_key="irctc-dev-key",
+    live_trains = LiveRailTrainProvider(
+        api_key="rail-api-key",
         preferred_classes=("3A", "SL"),
         max_trains_per_pair=2,
         max_classes_per_train=1,
         max_trains_total=20,
         requests_per_minute=10,
         cache=mem_cache,
-        request_fn=fake_irctc_dev,
+        request_fn=fake_rail_api,
     )
 
     res = optimize_routes(
@@ -1078,7 +1078,7 @@ def test_class_selector_top_2_and_strict_single_class_filtering(
     monkeypatch.delenv("IGNAV_API_KEY", raising=False)
     monkeypatch.setenv("USE_LOCAL_RAILWAYS_DB", "false")
 
-    def fake_irctc_dev(url: str, _headers: dict[str, str], _timeout: float) -> dict:
+    def fake_rail_api(url: str, _headers: dict[str, str], _timeout: float) -> dict:
         if "/api/v1/trains/search" in url:
             if "from=CNB" in url and "to=KOTA" in url:
                 return {
@@ -1114,13 +1114,13 @@ def test_class_selector_top_2_and_strict_single_class_filtering(
         raise AssertionError(f"Unexpected URL: {url}")
 
     mem_cache = DiskResponseCache(":memory:")
-    live_trains = IrctcDevTrainProvider(
-        api_key="irctc-dev-key",
+    live_trains = LiveRailTrainProvider(
+        api_key="rail-api-key",
         max_classes_per_train=1,
         max_trains_total=20,
         requests_per_minute=10,
         cache=mem_cache,
-        request_fn=fake_irctc_dev,
+        request_fn=fake_rail_api,
     )
 
     pref_top2, max_top2, strict_top2 = gui.parse_class_choice("Top 2 (Pref)")
@@ -1175,7 +1175,7 @@ def test_waitlist_and_regret_filter_removes_unviable_options(
     assert is_viable_availability(AvailabilityStatus.waitlist(9, "TQWL")) is True
     assert is_viable_availability(AvailabilityStatus.waitlist(10, "TQWL")) is False
 
-    # Compound strings from irctc.dev ('REGRET/RLWL 13' -> RLWL 13, 'PQWL13/WL7' -> PQWL 7)
+    # Compound strings from rail API ('REGRET/RLWL 13' -> RLWL 13, 'PQWL13/WL7' -> PQWL 7)
     from providers.trains import parse_irctc_availability
 
     parsed_compound_rlwl = parse_irctc_availability("REGRET/RLWL 13")
@@ -1205,7 +1205,7 @@ def test_waitlist_and_regret_filter_removes_unviable_options(
         "10009": "GNWL20/WL10",  # kept
     }
 
-    def fake_irctc_dev(url: str, _headers: dict[str, str], _timeout: float) -> dict:
+    def fake_rail_api(url: str, _headers: dict[str, str], _timeout: float) -> dict:
         if "/api/v1/trains/search" in url:
             if "from=CNB" in url and "to=KOTA" in url:
                 return {
@@ -1234,14 +1234,14 @@ def test_waitlist_and_regret_filter_removes_unviable_options(
         raise AssertionError(f"Unexpected URL: {url}")
 
     mem_cache = DiskResponseCache(":memory:")
-    live_trains = IrctcDevTrainProvider(
-        api_key="irctc-dev-key",
+    live_trains = LiveRailTrainProvider(
+        api_key="rail-api-key",
         max_trains_per_pair=10,
         max_classes_per_train=1,
         max_trains_total=20,
         requests_per_minute=20,
         cache=mem_cache,
-        request_fn=fake_irctc_dev,
+        request_fn=fake_rail_api,
     )
     res = optimize_routes(
         origin_city="Kanpur",
@@ -1295,8 +1295,8 @@ def test_waitlist_and_regret_filter_removes_unviable_options(
         raise AssertionError(f"Unexpected URL: {url}")
 
     mem_cache2 = DiskResponseCache(":memory:")
-    sparse_trains = IrctcDevTrainProvider(
-        api_key="irctc-dev-key",
+    sparse_trains = LiveRailTrainProvider(
+        api_key="rail-api-key",
         max_trains_per_pair=10,
         max_classes_per_train=1,
         max_trains_total=20,
@@ -1357,7 +1357,7 @@ def test_pro_tier_has_no_rate_limit_caps_at_20_trains_and_filters_wl(
         raise AssertionError(f"Unexpected URL: {url}")
 
     mem_cache = DiskResponseCache(":memory:")
-    live_trains = IrctcDevTrainProvider(
+    live_trains = LiveRailTrainProvider(
         api_key="pro-key",
         max_trains_per_pair=25,
         max_classes_per_train=1,
@@ -1593,8 +1593,8 @@ def test_two_part_broken_rail_fallback_via_major_hub_with_90m_buffer(
         raise AssertionError(f"Unexpected URL: {url}")
 
     mem_cache = DiskResponseCache(":memory:")
-    trains_prov = IrctcDevTrainProvider(
-        api_key="irctc-dev-key",
+    trains_prov = LiveRailTrainProvider(
+        api_key="rail-api-key",
         max_trains_per_pair=6,
         max_classes_per_train=1,
         max_trains_total=20,
@@ -1679,8 +1679,8 @@ def test_two_part_broken_rail_fallback_via_major_hub_with_90m_buffer(
         raise AssertionError(f"Unexpected URL: {url}")
 
     mem_cache2 = DiskResponseCache(":memory:")
-    trains_direct = IrctcDevTrainProvider(
-        api_key="irctc-dev-key",
+    trains_direct = LiveRailTrainProvider(
+        api_key="rail-api-key",
         max_trains_per_pair=6,
         max_classes_per_train=1,
         max_trains_total=20,
