@@ -104,6 +104,11 @@ def haversine_km(
     return 2 * earth_radius_km * math.asin(math.sqrt(a))
 
 
+# Optional FastAPI backend URL (when set, GUI/APK call this server instead of upstream keys)
+BACKEND_URL = os.getenv("BACKEND_URL", "").strip().rstrip("/")
+APP_CLIENT_TOKEN = os.getenv("APP_CLIENT_TOKEN", "").strip()
+
+
 def use_mock_providers() -> bool:
     """Return True only when mock providers are explicitly enabled via env."""
     return os.getenv("USE_MOCK_PROVIDERS", "false").strip().lower() in {

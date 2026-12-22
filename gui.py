@@ -12,7 +12,11 @@ from tkinter import messagebox, ttk
 
 from typing import Callable
 
+import httpx
+
 from config import (
+    APP_CLIENT_TOKEN,
+    BACKEND_URL,
     DEFAULT_DEST_RADIUS_KM,
     DEFAULT_DESTINATION_CITY,
     DEFAULT_ORIGIN_CITY,
@@ -27,6 +31,65 @@ from config import (
 from models import AvailabilityStatus, OptimizationResult, PreferenceMode, RouteOption, TransportMode
 from optimizer import optimize_routes
 from providers import get_flight_provider, get_hub_provider, get_train_provider
+
+
+def fetch_routes_from_backend(
+    backend_url: str,
+    origin_city: str,
+    destination_city: str,
+    travel_date: date,
+    origin_radius_km: float,
+    dest_radius_km: float,
+    preference: PreferenceMode,
+    mode_filter: TransportMode | None,
+    max_budget_inr: float | None,
+    preferred_classes: tuple[str, ...] | None,
+    max_classes_per_train: int | None,
+    strict_classes: bool,
+    max_rail_pairs: int = MAX_RAIL_PAIRS,
+    max_trains_total: int = MAX_TRAINS_TOTAL,
+    use_mock: bool = False,
+    app_token: str = "",
+    client: httpx.Client | None = None,
+) -> OptimizationResult:
+    """Call POST {backend_url}/api/optimize and deserialize the OptimizationResult."""
+    url = f"{backend_url.rstrip('/')}/api/optimize"
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if app_token.strip():
+        headers["X-App-Token"] = app_token.strip()
+    payload: dict[str, object] = {
+        "origin_city": origin_city,
+        "destination_city": destination_city,
+        "travel_date": travel_date.isoformat(),
+        "origin_radius_km": origin_radius_km,
+        "dest_radius_km": dest_radius_km,
+        "preference": preference,
+        "mode_filter": mode_filter,
+        "max_budget_inr": max_budget_inr,
+        "preferred_classes": list(preferred_classes) if preferred_classes else None,
+        "max_classes_per_train": max_classes_per_train,
+        "strict_classes": strict_classes,
+        "max_rail_pairs": max_rail_pairs,
+        "max_trains_total": max_trains_total,
+        "use_mock": use_mock,
+    }
+    try:
+        if client is not None:
+            resp = client.post(url, json=payload, headers=headers, timeout=45.0)
+        else:
+            resp = httpx.post(url, json=payload, headers=headers, timeout=45.0)
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"Could not reach backend server: {exc}") from exc
+
+    if resp.status_code >= 400:
+        detail = ""
+        try:
+            detail = str(resp.json().get("detail") or "")
+        except Exception:
+            detail = resp.text[:200]
+        raise RuntimeError(f"Backend error (HTTP {resp.status_code}): {detail or resp.reason_phrase}")
+
+    return OptimizationResult.model_validate(resp.json())
 
 
 def format_duration(minutes: int) -> str:
@@ -1702,23 +1765,43 @@ class JourneyOptimizerApp:
 
         def _worker() -> None:
             try:
-                result = optimize_routes(
-                    origin_city=origin_city,
-                    destination_city=dest_city,
-                    travel_date=travel_date,
-                    origin_radius_km=origin_radius,
-                    dest_radius_km=dest_radius,
-                    preference=pref,
-                    mode_filter=mode_filter,
-                    max_budget_inr=max_budget,
-                    max_rail_pairs=MAX_RAIL_PAIRS,
-                    max_trains_total=MAX_TRAINS_TOTAL,
-                    preferred_classes=pref_classes,
-                    max_classes_per_train=max_classes,
-                    strict_classes=strict_classes,
-                    train_provider=get_train_provider(force_mock=use_mock),
-                    flight_provider=get_flight_provider(force_mock=use_mock),
-                )
+                if BACKEND_URL and not use_mock:
+                    result = fetch_routes_from_backend(
+                        backend_url=BACKEND_URL,
+                        origin_city=origin_city,
+                        destination_city=dest_city,
+                        travel_date=travel_date,
+                        origin_radius_km=origin_radius,
+                        dest_radius_km=dest_radius,
+                        preference=pref,
+                        mode_filter=mode_filter,
+                        max_budget_inr=max_budget,
+                        preferred_classes=pref_classes,
+                        max_classes_per_train=max_classes,
+                        strict_classes=strict_classes,
+                        max_rail_pairs=MAX_RAIL_PAIRS,
+                        max_trains_total=MAX_TRAINS_TOTAL,
+                        use_mock=use_mock,
+                        app_token=APP_CLIENT_TOKEN,
+                    )
+                else:
+                    result = optimize_routes(
+                        origin_city=origin_city,
+                        destination_city=dest_city,
+                        travel_date=travel_date,
+                        origin_radius_km=origin_radius,
+                        dest_radius_km=dest_radius,
+                        preference=pref,
+                        mode_filter=mode_filter,
+                        max_budget_inr=max_budget,
+                        max_rail_pairs=MAX_RAIL_PAIRS,
+                        max_trains_total=MAX_TRAINS_TOTAL,
+                        preferred_classes=pref_classes,
+                        max_classes_per_train=max_classes,
+                        strict_classes=strict_classes,
+                        train_provider=get_train_provider(force_mock=use_mock),
+                        flight_provider=get_flight_provider(force_mock=use_mock),
+                    )
             except (ValueError, RuntimeError) as exc:
                 self.root.after(0, self._handle_error, gen, exc, show_error_dialog)
                 return
