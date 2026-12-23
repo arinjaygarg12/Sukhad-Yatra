@@ -43,6 +43,8 @@ from providers import get_flight_provider, get_hub_provider, get_train_provider
 
 BACKEND_WAKE_COOLDOWN_SECONDS = 15 * 60
 BACKEND_STATE_PATH = CACHE_DIR / "backend_state.json"
+BACKEND_MAX_HTTP_500_ATTEMPTS = 3
+BACKEND_RETRY_BACKOFF_SECONDS = (2.0, 4.0)
 
 
 def load_last_backend_call_ts(state_path: Path = BACKEND_STATE_PATH) -> float | None:
@@ -81,14 +83,51 @@ def should_wake_backend(
     return (now - last) >= cooldown_seconds
 
 
+def _post_optimize_with_500_retry(
+    url: str,
+    payload: dict[str, object],
+    headers: dict[str, str],
+    timeout: float = 60.0,
+    max_500_attempts: int = BACKEND_MAX_HTTP_500_ATTEMPTS,
+    retry_delays: tuple[float, ...] = BACKEND_RETRY_BACKOFF_SECONDS,
+    client: httpx.Client | None = None,
+) -> httpx.Response:
+    """POST to /api/optimize, retrying up to max_500_attempts total on HTTP 500."""
+    attempts = max(1, int(max_500_attempts))
+    last_resp: httpx.Response | None = None
+    for attempt in range(attempts):
+        if client is not None:
+            resp = client.post(url, json=payload, headers=headers, timeout=timeout)
+        else:
+            resp = httpx.post(url, json=payload, headers=headers, timeout=timeout)
+        last_resp = resp
+        if resp.status_code != 500 or attempt == attempts - 1:
+            return resp
+        delay = retry_delays[min(attempt, len(retry_delays) - 1)] if retry_delays else 0.0
+        if delay > 0:
+            time.sleep(delay)
+    assert last_resp is not None
+    return last_resp
+
+
 def wake_backend_if_needed(
     backend_url: str,
     cooldown_seconds: int = BACKEND_WAKE_COOLDOWN_SECONDS,
     state_path: Path = BACKEND_STATE_PATH,
     now_ts: float | None = None,
     client: httpx.Client | None = None,
+    origin_city: str = DEFAULT_ORIGIN_CITY,
+    destination_city: str = DEFAULT_DESTINATION_CITY,
+    travel_date: date | None = None,
+    app_token: str = "",
+    max_500_attempts: int = BACKEND_MAX_HTTP_500_ATTEMPTS,
+    retry_delays: tuple[float, ...] = BACKEND_RETRY_BACKOFF_SECONDS,
+    use_mock: bool = False,
 ) -> bool:
-    """Silently ping GET {backend_url}/health if last call was >= 15 mins ago."""
+    """Silently warm backend via default origin -> destination POST if last call >= 15 mins ago.
+
+    Retries up to 2 more times (3 total attempts) if HTTP 500 is returned. Never displays results.
+    """
     base = backend_url.strip().rstrip("/")
     if not base:
         return False
@@ -96,12 +135,37 @@ def wake_backend_if_needed(
     if not should_wake_backend(now_ts=now, cooldown_seconds=cooldown_seconds, state_path=state_path):
         return False
 
-    url = f"{base}/health"
+    url = f"{base}/api/optimize"
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if app_token.strip():
+        headers["X-App-Token"] = app_token.strip()
+    t_date = travel_date or (date.today() + timedelta(days=10))
+    payload: dict[str, object] = {
+        "origin_city": origin_city,
+        "destination_city": destination_city,
+        "travel_date": t_date.isoformat(),
+        "origin_radius_km": float(DEFAULT_ORIGIN_RADIUS_KM),
+        "dest_radius_km": float(DEFAULT_DEST_RADIUS_KM),
+        "preference": "balanced",
+        "mode_filter": "rail",
+        "max_budget_inr": None,
+        "preferred_classes": ["SL", "3A"],
+        "max_classes_per_train": 2,
+        "strict_classes": False,
+        "max_rail_pairs": MAX_RAIL_PAIRS,
+        "max_trains_total": MAX_TRAINS_TOTAL,
+        "use_mock": use_mock,
+    }
     try:
-        if client is not None:
-            resp = client.get(url, timeout=60.0)
-        else:
-            resp = httpx.get(url, timeout=60.0)
+        resp = _post_optimize_with_500_retry(
+            url=url,
+            payload=payload,
+            headers=headers,
+            timeout=60.0,
+            max_500_attempts=max_500_attempts,
+            retry_delays=retry_delays,
+            client=client,
+        )
         if resp.status_code < 500:
             record_backend_call_ts(ts=now, state_path=state_path)
             return True
@@ -128,8 +192,11 @@ def fetch_routes_from_backend(
     use_mock: bool = False,
     app_token: str = "",
     client: httpx.Client | None = None,
+    max_500_attempts: int = BACKEND_MAX_HTTP_500_ATTEMPTS,
+    retry_delays: tuple[float, ...] = BACKEND_RETRY_BACKOFF_SECONDS,
+    state_path: Path = BACKEND_STATE_PATH,
 ) -> OptimizationResult:
-    """Call POST {backend_url}/api/optimize and deserialize the OptimizationResult."""
+    """Call POST {backend_url}/api/optimize (retrying up to 3 total attempts on HTTP 500)."""
     url = f"{backend_url.rstrip('/')}/api/optimize"
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if app_token.strip():
@@ -151,15 +218,22 @@ def fetch_routes_from_backend(
         "use_mock": use_mock,
     }
     try:
-        if client is not None:
-            resp = client.post(url, json=payload, headers=headers, timeout=45.0)
-        else:
-            resp = httpx.post(url, json=payload, headers=headers, timeout=45.0)
+        resp = _post_optimize_with_500_retry(
+            url=url,
+            payload=payload,
+            headers=headers,
+            timeout=60.0,
+            max_500_attempts=max_500_attempts,
+            retry_delays=retry_delays,
+            client=client,
+        )
     except httpx.HTTPError as exc:
         raise RuntimeError(f"Could not reach backend server: {exc}") from exc
 
+    if resp.status_code < 500:
+        record_backend_call_ts(state_path=state_path)
+
     if resp.status_code >= 400:
-        record_backend_call_ts()
         detail = ""
         try:
             detail = str(resp.json().get("detail") or "")
@@ -167,7 +241,6 @@ def fetch_routes_from_backend(
             detail = resp.text[:200]
         raise RuntimeError(f"Backend error (HTTP {resp.status_code}): {detail or resp.reason_phrase}")
 
-    record_backend_call_ts()
     return OptimizationResult.model_validate(resp.json())
 
 
@@ -1369,13 +1442,15 @@ class IndiaMap3DCanvas(tk.Canvas):
         # Domain state
         self._origin_name = DEFAULT_ORIGIN_CITY
         self._dest_name = DEFAULT_DESTINATION_CITY
-        self._active_mode = "all"
+        self._active_mode = "rail"
         self._priority = "balanced"
         self._origin_radius_km = float(DEFAULT_ORIGIN_RADIUS_KM)
         self._dest_radius_km = float(DEFAULT_DEST_RADIUS_KM)
-        self._status_line = "Area locked to selected corridor · Click a route line"
+        self._status_line = "Ready — click 'Find Trains' to search"
         self._result_summary = ""
         self._active_result_route: RouteOption | None = None
+        self._result_routes: list[RouteOption] = []
+        self._has_search_results = False
         self._corridor_routes: list[dict[str, object]] = []
         self._selected_route_id: str | None = None
         self._hovered_route_id: str | None = None
@@ -1512,12 +1587,12 @@ class IndiaMap3DCanvas(tk.Canvas):
         mid_z = (oz + dz) * 0.5
         span = max(3.6, math.hypot(ox - dx, oz - dz))
 
-        # Strictly zoom to the From -> To corridor so whole India cannot be shown
-        ideal_zoom = max(1.55, min(4.6, 20.5 / (span * 1.48)))
+        # Zoom comfortably inside the From -> To corridor while allowing wider zoom-out/zoom-in
+        ideal_zoom = max(1.35, min(4.2, 20.5 / (span * 1.55)))
         self._target_focus_x = mid_x
         self._target_focus_z = mid_z
-        self._min_zoom = ideal_zoom * 0.94
-        self._max_zoom = ideal_zoom * 2.15
+        self._min_zoom = max(0.65, ideal_zoom * 0.50)
+        self._max_zoom = max(4.5, ideal_zoom * 2.8)
         self._target_zoom = ideal_zoom
         ang = math.atan2(dz - oz, dx - ox)
         self._target_yaw = max(-0.38, min(0.38, -ang * 0.14))
@@ -1528,118 +1603,69 @@ class IndiaMap3DCanvas(tk.Canvas):
             self._yaw = self._target_yaw
 
     def _rebuild_corridor_routes(self) -> None:
+        # Never show fabricated fares/trains/planes before the user runs a search.
+        if not self._has_search_results or not self._result_routes:
+            self._corridor_routes = []
+            return
+
         _, olat, olon, _ = self._resolve_city(self._origin_name)
         _, dlat, dlon, _ = self._resolve_city(self._dest_name)
         dist = max(100.0, _haversine_km(olat, olon, dlat, dlon))
-        fm_km = round(min(self._origin_radius_km, 18.0) * 0.65)
-        lm_km = round(min(self._dest_radius_km, 22.0) * 0.68)
-        local_cost = (fm_km + lm_km) * LOCAL_TRANSFER_RATE_PER_KM
 
-        routes: list[dict[str, object]] = []
-        if self._active_mode in {"all", "rail"}:
-            dur = int(round(dist / 78.0 * 60.0)) + 50
-            cost = round(480 + dist * 2.1 + local_cost)
-            routes.append({
-                "id": "rail",
-                "mode": "rail",
-                "label": "Railways",
-                "service": "12952 · Superfast Rajdhani Exp",
-                "cls": "3A",
-                "avail": "AVL 28",
-                "timing": "16:55 → 08:35",
-                "dist_km": round(dist),
-                "total_min": dur,
-                "total_cost": cost,
-                "fm_km": fm_km,
-                "fm_cost": round(fm_km * LOCAL_TRANSFER_RATE_PER_KM),
-                "lm_km": lm_km,
-                "lm_cost": round(lm_km * LOCAL_TRANSFER_RATE_PER_KM),
-                "peak_h": max(0.75, min(2.1, dist / 950.0)),
-                "bow": 1.15 if self._active_mode == "all" else 0.0,
-                "dashed": False,
-            })
-        if self._active_mode in {"all", "flight"}:
-            f_dur = int(round(52 + dist / 760.0 * 60.0)) + 120
-            f_cost = round(2350 + dist * 2.95 + local_cost + 180)
-            routes.append({
-                "id": "flight",
-                "mode": "flight",
-                "label": "Airways",
-                "service": "6E 204 · Direct Express Flight",
-                "cls": "ECO",
-                "avail": "AVL 14",
-                "timing": "07:20 → 09:30",
-                "dist_km": round(dist),
-                "total_min": f_dur,
-                "total_cost": f_cost,
-                "fm_km": fm_km + 8,
-                "fm_cost": round((fm_km + 8) * LOCAL_TRANSFER_RATE_PER_KM),
-                "lm_km": lm_km + 7,
-                "lm_cost": round((lm_km + 7) * LOCAL_TRANSFER_RATE_PER_KM),
-                "peak_h": max(1.8, min(4.2, dist / 430.0)),
-                "bow": 0.0,
-                "dashed": False,
-            })
-        if self._active_mode == "all":
-            b_dur = int(round(dist / 52.0 * 60.0)) + 25
-            b_cost = round(320 + dist * 1.45)
-            routes.append({
-                "id": "bus",
-                "mode": "bus",
-                "label": "Bus + Local",
-                "service": "AC Sleeper Highway Coach",
-                "cls": "AC SL",
-                "avail": "AVL 19",
-                "timing": "20:00 → Next Day",
-                "dist_km": round(dist * 1.12),
-                "total_min": b_dur,
-                "total_cost": b_cost,
-                "fm_km": 5,
-                "fm_cost": round(5 * LOCAL_TRANSFER_RATE_PER_KM),
-                "lm_km": 5,
-                "lm_cost": round(5 * LOCAL_TRANSFER_RATE_PER_KM),
-                "peak_h": 0.25,
-                "bow": -1.35,
-                "dashed": True,
-            })
-
-        # Override top card metrics if real optimization result exists
+        # Show up to 3 real routes returned by the search (selected route always included)
+        chosen: list[RouteOption] = []
         if self._active_result_route is not None:
-            rt = self._active_result_route
-            m_id = "flight" if rt.transit_leg.mode == "flight" else "rail"
-            for item in routes:
-                if item["id"] == m_id:
-                    item["service"] = f"{rt.transit_leg.service_id} · {rt.transit_leg.service_name}"
-                    item["cls"] = rt.transit_leg.cabin_or_class
-                    item["avail"] = rt.transit_leg.availability.raw_label
-                    item["timing"] = f"{rt.transit_leg.departure_time} → {rt.transit_leg.arrival_time}"
-                    item["total_cost"] = round(rt.total_cost_inr)
-                    item["total_min"] = int(rt.total_duration_minutes)
-                    item["fm_km"] = round(rt.first_mile_leg.road_distance_km, 1)
-                    item["fm_cost"] = round(rt.first_mile_leg.cost_inr)
-                    item["lm_km"] = round(rt.last_mile_leg.road_distance_km, 1)
-                    item["lm_cost"] = round(rt.last_mile_leg.cost_inr)
-                    item["force_top"] = True
-                    break
+            chosen.append(self._active_result_route)
+        for rt in self._result_routes:
+            if len(chosen) >= 3:
+                break
+            if any(
+                c.rank == rt.rank
+                and c.transit_leg.service_id == rt.transit_leg.service_id
+                and c.transit_leg.cabin_or_class == rt.transit_leg.cabin_or_class
+                for c in chosen
+            ):
+                continue
+            chosen.append(rt)
 
-        def _sort_key(r: dict[str, object]) -> tuple[int, float]:
-            if r.get("force_top"):
-                return (0, 0.0)
-            cost_v = float(r["total_cost"])  # type: ignore[arg-type]
-            dur_v = float(r["total_min"])  # type: ignore[arg-type]
-            if self._priority == "fastest":
-                return (1, dur_v)
-            if self._priority == "cheapest":
-                return (1, cost_v)
-            if self._priority == "reliable":
-                rank_rel = 0 if r["mode"] == "rail" else (1 if r["mode"] == "flight" else 2)
-                return (1, float(rank_rel))
-            return (1, cost_v / 4500.0 + dur_v / 1100.0)
+        bow_offsets = (0.0, 1.15, -1.25)
+        routes: list[dict[str, object]] = []
+        for idx, rt in enumerate(chosen):
+            rmode = "flight" if rt.transit_leg.mode == "flight" else "rail"
+            rid = f"route_{rt.rank}"
+            if rt.transfer_hub is not None and rt.connecting_leg is not None:
+                svc = f"{rt.transit_leg.service_id}+{rt.connecting_leg.service_id} (via {rt.transfer_hub.code})"
+                cls_lbl = f"{rt.transit_leg.cabin_or_class}+{rt.connecting_leg.cabin_or_class}"
+                avail_lbl = f"{rt.transit_leg.availability.raw_label} / {rt.connecting_leg.availability.raw_label}"
+                timing_lbl = f"{rt.transit_leg.departure_time} → {rt.connecting_leg.arrival_time}"
+            else:
+                svc = f"{rt.transit_leg.service_id} · {rt.transit_leg.service_name}"
+                cls_lbl = rt.transit_leg.cabin_or_class
+                avail_lbl = rt.transit_leg.availability.raw_label
+                timing_lbl = f"{rt.transit_leg.departure_time} → {rt.transit_leg.arrival_time}"
 
-        routes.sort(key=_sort_key)
-        for idx, r in enumerate(routes):
-            r["rank"] = idx + 1
-            r["is_highest_priority"] = idx == 0
+            routes.append({
+                "id": rid,
+                "mode": rmode,
+                "label": "Airways" if rmode == "flight" else f"Train #{rt.rank}",
+                "service": svc,
+                "cls": cls_lbl,
+                "avail": avail_lbl,
+                "timing": timing_lbl,
+                "dist_km": round(dist),
+                "total_min": int(rt.total_duration_minutes),
+                "total_cost": round(rt.total_cost_inr),
+                "fm_km": round(rt.first_mile_leg.road_distance_km, 1),
+                "fm_cost": round(rt.first_mile_leg.cost_inr),
+                "lm_km": round(rt.last_mile_leg.road_distance_km, 1),
+                "lm_cost": round(rt.last_mile_leg.cost_inr),
+                "peak_h": max(1.8, min(4.2, dist / 430.0)) if rmode == "flight" else max(0.75, min(2.1, dist / 950.0)),
+                "bow": bow_offsets[idx % len(bow_offsets)] if len(chosen) > 1 else 0.0,
+                "dashed": rt.transfer_hub is not None,
+                "rank": rt.rank,
+                "is_highest_priority": rt.rank == 1,
+            })
+
         self._corridor_routes = routes
 
     def apply_theme(self, palette: dict[str, str]) -> None:
@@ -1665,27 +1691,54 @@ class IndiaMap3DCanvas(tk.Canvas):
             origin.strip().lower() != self._origin_name.lower()
             or dest.strip().lower() != self._dest_name.lower()
         )
+        mode_changed = mode != self._active_mode
         self._origin_name = origin.strip() or DEFAULT_ORIGIN_CITY
         self._dest_name = dest.strip() or DEFAULT_DESTINATION_CITY
         self._active_mode = mode
         self._priority = priority or "balanced"
         self._origin_radius_km = max(10.0, min(300.0, origin_radius_km))
         self._dest_radius_km = max(10.0, min(300.0, dest_radius_km))
-        if corridor_changed:
+        if corridor_changed or mode_changed:
+            self._has_search_results = False
+            self._result_routes = []
             self._active_result_route = None
             self._selected_route_id = None
-            self._fit_camera_to_corridor(instant=False)
+            if corridor_changed:
+                self._fit_camera_to_corridor(instant=False)
         self._rebuild_corridor_routes()
         self._render()
 
-    def set_result_route(self, route: RouteOption | None, summary: str = "") -> None:
-        self._active_result_route = route
+    def set_result_routes(
+        self,
+        routes: list[RouteOption],
+        selected: RouteOption | None = None,
+        summary: str = "",
+    ) -> None:
+        self._result_routes = list(routes)
+        self._has_search_results = bool(routes)
+        self._active_result_route = selected if selected is not None else (routes[0] if routes else None)
         self._result_summary = summary
         self._rebuild_corridor_routes()
-        if route is not None:
-            self._selected_route_id = "flight" if route.transit_leg.mode == "flight" else "rail"
+        if self._active_result_route is not None:
+            self._selected_route_id = f"route_{self._active_result_route.rank}"
             self._fit_camera_to_corridor(instant=False)
+        else:
+            self._selected_route_id = None
         self._render()
+
+    def set_result_route(self, route: RouteOption | None, summary: str = "") -> None:
+        if route is None:
+            self.set_result_routes([], selected=None, summary=summary)
+            return
+        if self._result_routes:
+            self._active_result_route = route
+            self._has_search_results = True
+            self._result_summary = summary
+            self._rebuild_corridor_routes()
+            self._selected_route_id = f"route_{route.rank}"
+            self._render()
+        else:
+            self.set_result_routes([route], selected=route, summary=summary)
 
     def trigger_swap_pulse(self) -> None:
         self._selected_route_id = None
@@ -1805,6 +1858,9 @@ class IndiaMap3DCanvas(tk.Canvas):
         elif action.startswith("mode:"):
             new_mode = action.split(":", 1)[1]
             self._active_mode = new_mode
+            self._has_search_results = False
+            self._result_routes = []
+            self._active_result_route = None
             self._selected_route_id = None
             self._rebuild_corridor_routes()
             if self._on_mode_change is not None:
@@ -2091,81 +2147,100 @@ class IndiaMap3DCanvas(tk.Canvas):
         self._draw_google_pin(dp[0], dp[1], p["dest_color"], dest_name, p)
 
         # 7. Crisp Floating HUD Overlays
-        self._draw_hero_overlay(p, orig_name, dest_name, orig_code, dest_code, dist_km)
+        self._draw_hero_overlay(w, p, orig_name, dest_name, orig_code, dest_code, dist_km)
         self._draw_camera_hud(w, p)
         self._draw_mode_chips(h, p)
         self._draw_bottom_right_route_card(w, h, p, orig_name, dest_name, orig_code, dest_code)
 
     def _draw_hero_overlay(
-        self, p: dict[str, str], orig: str, dest: str, ocode: str, dcode: str, dist_km: float
+        self, w: int, p: dict[str, str], orig: str, dest: str, ocode: str, dcode: str, dist_km: float
     ) -> None:
-        x1, y1 = 16, 14
-        eyebrow = "● FOCUSED CORRIDOR"
-        headline = f"{orig} ({ocode}) → {dest} ({dcode})"
-        sub = f"~{dist_km:,.0f} km · Area locked to selected places"
-        f_eye, f_head, f_sub = _gui_font(8, bold=True), _gui_font(12, bold=True), _gui_font(8)
-        cw = max(280, max(self._measure_px(eyebrow, f_eye), self._measure_px(headline, f_head), self._measure_px(sub, f_sub)) + 34)
-        ch = 72
-        _draw_3d_card(self, x1, y1, x1 + cw, y1 + ch, 14, p["hud_bg"], p["hud_border"], p["card_shadow"], p["specular"], elevation=3)
-        self.create_text(x1 + 16, y1 + 16, text=eyebrow, fill=p["accent"], font=f_eye, anchor=tk.W)
-        self.create_text(x1 + 16, y1 + 38, text=headline, fill=p["fg"], font=f_head, anchor=tk.W)
-        self.create_text(x1 + 16, y1 + 57, text=sub, fill=p["muted"], font=f_sub, anchor=tk.W)
+        x1, y1 = 12, 12
+        compact = w < 720
+        eyebrow = "● CORRIDOR" if compact else "● FOCUSED CORRIDOR"
+        headline = f"{ocode} → {dcode}" if compact else f"{orig} ({ocode}) → {dest} ({dcode})"
+        sub = f"~{dist_km:,.0f} km" if compact else f"~{dist_km:,.0f} km · Drag to orbit · Scroll to zoom"
+        f_eye, f_head, f_sub = _gui_font(8, bold=True), _gui_font(11 if compact else 12, bold=True), _gui_font(8)
+        max_w = max(140, w - 250) if compact else w - 280
+        cw = min(
+            max_w,
+            max(165 if compact else 240, max(self._measure_px(eyebrow, f_eye), self._measure_px(headline, f_head), self._measure_px(sub, f_sub)) + 28),
+        )
+        ch = 64 if compact else 70
+        _draw_3d_card(self, x1, y1, x1 + cw, y1 + ch, 13, p["hud_bg"], p["hud_border"], p["card_shadow"], p["specular"], elevation=3)
+        self.create_text(x1 + 12, y1 + 14, text=eyebrow, fill=p["accent"], font=f_eye, anchor=tk.W)
+        self.create_text(x1 + 12, y1 + 34, text=headline, fill=p["fg"], font=f_head, anchor=tk.W)
+        self.create_text(x1 + 12, y1 + 52, text=sub, fill=p["muted"], font=f_sub, anchor=tk.W)
 
     def _draw_camera_hud(self, w: int, p: dict[str, str]) -> None:
         bf = _gui_font(9, bold=True)
+        compact = w < 720
         btns = [
-            ("cam_zoom_out", "−", 30),
-            ("cam_zoom_in", "+", 30),
-            ("cam_tilt", "3D Tilt", max(62, self._measure_px("3D Tilt", bf) + 18)),
-            ("cam_reset", "⟲ Refit", max(62, self._measure_px("⟲ Refit", bf) + 18)),
+            ("cam_zoom_out", "−", 28),
+            ("cam_zoom_in", "+", 28),
+            ("cam_tilt", "3D" if compact else "3D Tilt", max(40 if compact else 60, self._measure_px("3D" if compact else "3D Tilt", bf) + 14)),
+            ("cam_reset", "⟲" if compact else "⟲ Refit", max(34 if compact else 60, self._measure_px("⟲" if compact else "⟲ Refit", bf) + 14)),
         ]
-        rx = w - 16
-        y1 = 14
+        rx = w - 12
+        y1 = 12
         for action, label, bw in reversed(btns):
             x1 = rx - bw
             hover = self._hovered_ui == action
             fill = p["button_active"] if hover else p["hud_bg"]
             border = p["accent"] if hover else p["hud_border"]
-            _draw_3d_card(self, x1, y1, rx, y1 + 30, 9, fill, border, p["card_shadow"], p["specular"], elevation=2)
-            self.create_text((x1 + rx) / 2, y1 + 15, text=label, fill=p["fg"], font=bf)
-            self._ui_hitboxes.append((x1, y1, rx, y1 + 30, action))
-            rx = x1 - 6
-        self.create_text(w - 16, y1 + 43, text="Drag to orbit · Click any route line", fill=p["town_lbl"], font=_gui_font(8, bold=True), anchor=tk.E)
+            _draw_3d_card(self, x1, y1, rx, y1 + 28, 9, fill, border, p["card_shadow"], p["specular"], elevation=2)
+            self.create_text((x1 + rx) / 2, y1 + 14, text=label, fill=p["fg"], font=bf)
+            self._ui_hitboxes.append((x1, y1, rx, y1 + 28, action))
+            rx = x1 - 5
+        if not compact:
+            hint = "Drag to orbit · Scroll to zoom" if not self._corridor_routes else "Drag to orbit · Click any route line"
+            self.create_text(w - 12, y1 + 41, text=hint, fill=p["town_lbl"], font=_gui_font(8, bold=True), anchor=tk.E)
 
     def _draw_mode_chips(self, h: int, p: dict[str, str]) -> None:
         chips = [
-            ("mode:all", "All Modes", p["accent"], self._active_mode == "all"),
             ("mode:rail", "Train", p["rail_color"], self._active_mode == "rail"),
+            ("mode:all", "All", p["accent"], self._active_mode == "all"),
             ("mode:flight", "Airways", p["flight_color"], self._active_mode == "flight"),
         ]
-        x = 16
-        y1 = h - 44
+        x = 12
+        y1 = h - 40
         for action, label, col, active in chips:
             cf = _gui_font(9, bold=True)
-            cw = max(76, self._measure_px(label, cf) + 26)
+            cw = max(56, self._measure_px(label, cf) + 20)
             fill = col if active else p["hud_bg"]
             fg = "#ffffff" if active else p["fg"]
             border = col if active else p["hud_border"]
-            _draw_3d_card(self, x, y1, x + cw, y1 + 30, 11, fill, border, p["card_shadow"], p["specular"], elevation=2)
-            self.create_text(x + cw / 2, y1 + 15, text=label, fill=fg, font=cf)
-            self._ui_hitboxes.append((x, y1, x + cw, y1 + 30, action))
-            x += cw + 8
+            _draw_3d_card(self, x, y1, x + cw, y1 + 28, 10, fill, border, p["card_shadow"], p["specular"], elevation=2)
+            self.create_text(x + cw / 2, y1 + 14, text=label, fill=fg, font=cf)
+            self._ui_hitboxes.append((x, y1, x + cw, y1 + 28, action))
+            x += cw + 6
 
     def _draw_bottom_right_route_card(
         self, w: int, h: int, p: dict[str, str], orig: str, dest: str, ocode: str, dcode: str
     ) -> None:
+        if not self._corridor_routes:
+            if w >= 420:
+                cta = "Find Trains" if self._active_mode == "rail" else ("Find Flights" if self._active_mode == "flight" else "Find Routes")
+                hint = f"Press '{cta}' to load routes"
+                hf = _gui_font(8, bold=True)
+                hw = self._measure_px(hint, hf) + 22
+                x1, y1 = w - 12 - hw, h - 40
+                _draw_3d_card(self, x1, y1, w - 12, y1 + 28, 10, p["hud_bg"], p["hud_border"], p["card_shadow"], p["specular"], elevation=2)
+                self.create_text(x1 + hw / 2, y1 + 14, text=hint, fill=p["muted"], font=hf)
+            return
         rt = next((r for r in self._corridor_routes if r["id"] == self._selected_route_id), None)
         if rt is None:
-            hint = "Click a line between places to view route"
+            hint = "Click a route line for details"
             hf = _gui_font(8, bold=True)
-            hw = self._measure_px(hint, hf) + 26
-            x1, y1 = w - 16 - hw, h - 44
-            _draw_3d_card(self, x1, y1, w - 16, y1 + 30, 11, p["hud_bg"], p["hud_border"], p["card_shadow"], p["specular"], elevation=2)
-            self.create_text(x1 + hw / 2, y1 + 15, text=hint, fill=p["muted"], font=hf)
+            hw = self._measure_px(hint, hf) + 22
+            x1, y1 = w - 12 - hw, h - 40
+            _draw_3d_card(self, x1, y1, w - 12, y1 + 28, 10, p["hud_bg"], p["hud_border"], p["card_shadow"], p["specular"], elevation=2)
+            self.create_text(x1 + hw / 2, y1 + 14, text=hint, fill=p["muted"], font=hf)
             return
 
-        cw, ch = 342, 180
-        x1, y1 = w - 16 - cw, h - 14 - ch
+        cw = min(332, max(250, w - 24))
+        ch = 178
+        x1, y1 = w - 12 - cw, h - 46 - ch if w < 560 else h - 12 - ch
         col = p["flight_color"] if rt["mode"] == "flight" else (p["bus_color"] if rt["mode"] == "bus" else p["rail_color"])
         is_top = bool(rt["is_highest_priority"])
         _draw_3d_card(self, x1, y1, x1 + cw, y1 + ch, 15, p["hud_bg"], p["accent"] if is_top else col, p["card_shadow"], p["specular"], elevation=4)
@@ -2231,15 +2306,16 @@ class ResultsTable(ttk.Frame):
         self._routes: list[RouteOption] = []
         self._expanded_ranks: set[int] = set()
         self._row_controls: dict[int, tuple[tk.Frame, tk.Label]] = {}
+        self._empty_message = "No routes loaded yet.\nClick 'Find Trains' to view available routes."
 
-        self._header_frame = tk.Frame(self, bg=palette["surface_alt"], padx=12, pady=10)
+        self._header_frame = tk.Frame(self, bg=palette["surface_alt"], padx=10, pady=8)
         self._header_frame.pack(fill=tk.X)
         self._header_labels: list[tk.Label] = []
         col_specs = [
-            (0, "S.No.", 58, 0, tk.W),
-            (1, "Corridor · Price & Time", 250, 0, tk.W),
+            (0, "#", 36, 0, tk.W),
+            (1, "Corridor · Price & Time", 170, 0, tk.W),
             (2, "Train / Service", 0, 1, tk.W),
-            (3, "Class & Availability", 220, 0, tk.E),
+            (3, "Class & Status", 136, 0, tk.E),
         ]
         for col_idx, title, min_w, weight, anchor in col_specs:
             self._header_frame.grid_columnconfigure(col_idx, minsize=min_w, weight=weight)
@@ -2248,9 +2324,9 @@ class ResultsTable(ttk.Frame):
                 text=title,
                 bg=palette["surface_alt"],
                 fg=palette["fg"],
-                font=_gui_font(11, bold=True),
+                font=_gui_font(10, bold=True),
                 anchor=anchor,
-                padx=8,
+                padx=4,
             )
             lbl.grid(row=0, column=col_idx, sticky=tk.EW)
             self._header_labels.append(lbl)
@@ -2302,6 +2378,11 @@ class ResultsTable(ttk.Frame):
         self._inner.configure(bg=palette["surface"])
         self.render_routes(self._routes, preserve_expanded=True)
 
+    def set_empty_message(self, message: str) -> None:
+        self._empty_message = message
+        if not self._routes:
+            self.render_routes([])
+
     def clear(self) -> None:
         self._routes = []
         self._expanded_ranks.clear()
@@ -2321,13 +2402,14 @@ class ResultsTable(ttk.Frame):
         if not routes:
             lbl = tk.Label(
                 self._inner,
-                text="No matching routes to display.",
+                text=self._empty_message,
                 bg=p["surface"],
                 fg=p["muted"],
-                font=_gui_font(12),
-                pady=28,
+                font=_gui_font(11),
+                justify=tk.CENTER,
+                pady=44,
             )
-            lbl.pack(fill=tk.X)
+            lbl.pack(fill=tk.X, expand=True)
             self._bind_scroll_recursive(lbl)
             return
 
@@ -2375,52 +2457,52 @@ class ResultsTable(ttk.Frame):
         is_open = route.rank in self._expanded_ranks
         row_bg = p["surface"]
 
-        row_wrap = tk.Frame(self._inner, bg=row_bg, padx=12, pady=12)
+        row_wrap = tk.Frame(self._inner, bg=row_bg, padx=10, pady=10)
         row_wrap.pack(fill=tk.X)
-        row_wrap.grid_columnconfigure(0, minsize=58, weight=0)
-        row_wrap.grid_columnconfigure(1, minsize=250, weight=0)
+        row_wrap.grid_columnconfigure(0, minsize=36, weight=0)
+        row_wrap.grid_columnconfigure(1, minsize=170, weight=0)
         row_wrap.grid_columnconfigure(2, weight=1)
-        row_wrap.grid_columnconfigure(3, minsize=220, weight=0)
+        row_wrap.grid_columnconfigure(3, minsize=136, weight=0)
 
         tk.Label(
             row_wrap,
             text=str(data["rank"]),
             bg=row_bg,
             fg=p["price_fg"] if route.rank == 1 else p["fg"],
-            font=_gui_font(13, bold=True),
+            font=_gui_font(12, bold=True),
             anchor=tk.NW,
-            padx=8,
+            padx=4,
             pady=2,
         ).grid(row=0, column=0, sticky=tk.NSEW)
 
-        corr_box = tk.Frame(row_wrap, bg=row_bg, padx=8, pady=2)
+        corr_box = tk.Frame(row_wrap, bg=row_bg, padx=4, pady=2)
         corr_box.grid(row=0, column=1, sticky=tk.NSEW)
         tk.Label(
             corr_box, text=str(data["corridor"]), bg=row_bg, fg=p["fg"],
-            font=_gui_font(12, bold=True), anchor=tk.W
+            font=_gui_font(11, bold=True), anchor=tk.W
         ).pack(anchor=tk.W)
         tk.Label(
             corr_box, text=str(data["price_time"]), bg=row_bg, fg=p["price_fg"],
-            font=_gui_font(13, bold=True), anchor=tk.W, pady=2
+            font=_gui_font(11, bold=True), anchor=tk.W, pady=2
         ).pack(anchor=tk.W)
         corr_hint = tk.Label(
             corr_box,
             text="Hide breakdown ▲" if is_open else "Click row for breakdown ▾",
-            bg=row_bg, fg=p["muted"], font=_gui_font(10), anchor=tk.W
+            bg=row_bg, fg=p["muted"], font=_gui_font(9), anchor=tk.W
         )
         corr_hint.pack(anchor=tk.W)
 
-        svc_box = tk.Frame(row_wrap, bg=row_bg, padx=10, pady=2)
+        svc_box = tk.Frame(row_wrap, bg=row_bg, padx=6, pady=2)
         svc_box.grid(row=0, column=2, sticky=tk.NSEW)
         for line_text, is_muted in data["train_lines"]:  # type: ignore[attr-defined]
             tk.Label(
                 svc_box, text=str(line_text), bg=row_bg,
                 fg=p["muted"] if is_muted else p["fg"],
-                font=_gui_font(11 if is_muted else 12, bold=not is_muted),
-                anchor=tk.W, justify=tk.LEFT, wraplength=560
+                font=_gui_font(10 if is_muted else 11, bold=not is_muted),
+                anchor=tk.W, justify=tk.LEFT, wraplength=260
             ).pack(anchor=tk.W, pady=1)
 
-        avail_box = tk.Frame(row_wrap, bg=row_bg, padx=8, pady=2)
+        avail_box = tk.Frame(row_wrap, bg=row_bg, padx=4, pady=2)
         avail_box.grid(row=0, column=3, sticky=tk.NE)
         tag_colors = {
             "avl": (p["avl_bg"], p["avl_fg"]),
@@ -2432,7 +2514,7 @@ class ResultsTable(ttk.Frame):
             pill_bg, pill_fg = tag_colors.get(tag, (p["button_bg"], p["fg"]))
             tk.Label(
                 avail_box, text=str(pill_text), bg=pill_bg, fg=pill_fg,
-                font=_gui_font(11, bold=True), padx=10, pady=4
+                font=_gui_font(10, bold=True), padx=8, pady=3
             ).pack(anchor=tk.E, pady=2)
 
         drawer = tk.Frame(row_wrap, bg=p["surface_alt"], padx=14, pady=10)
@@ -2599,15 +2681,18 @@ class JourneyOptimizerApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Pan-India Multi-Modal Journey Optimizer — 3D")
-        self.root.geometry("1280x820")
-        self.root.minsize(980, 640)
+        self.root.geometry("1360x820")
+        self.root.minsize(980, 620)
 
         self._theme_name = "light"
-        self._active_view = "explore"  # "explore" (3D initial page) | "results"
+        self._show_map_panel = True
+        self._show_results_panel = True
+        self._has_searched = False
         self.theme_btn_var = tk.StringVar(value="🌙 Night")
-        self.view_btn_var = tk.StringVar(value="Results")
+        self.map_toggle_var = tk.StringVar(value="Hide Map")
+        self.results_toggle_var = tk.StringVar(value="Hide Routes")
         self.options_btn_var = tk.StringVar(value="Options ▾")
-        self.cta_btn_var = tk.StringVar(value="Find Routes")
+        self.cta_btn_var = tk.StringVar(value="Find Trains")
         self._show_advanced = False
         self._rounded_buttons: list[RoundedButton] = []
         self._rounded_inputs: list[RoundedInputBox | RoundedDropdown] = []
@@ -2625,14 +2710,14 @@ class JourneyOptimizerApp:
         self.origin_radius_var = tk.StringVar(value=f"{DEFAULT_ORIGIN_RADIUS_KM:g}")
         self.dest_radius_var = tk.StringVar(value=f"{DEFAULT_DEST_RADIUS_KM:g}")
         self.preference_var = tk.StringVar(value="balanced")
-        self.mode_var = tk.StringVar(value="all")
+        self.mode_var = tk.StringVar(value="rail")
         self.class_var = tk.StringVar(value="SL+3AC")
         self.budget_var = tk.StringVar(value="")
         self.use_mock_var = tk.BooleanVar(value=use_mock_providers())
         self._search_gen = 0
 
         self.banner_var = tk.StringVar(
-            value="Ready — click 'Find Routes' to search (no API credits used until you search)."
+            value="Ready — click 'Find Trains' to search (no API calls until you search)."
         )
         self.hubs_var = tk.StringVar(value="")
         self.detail_var = tk.StringVar(value="")
@@ -2650,9 +2735,16 @@ class JourneyOptimizerApp:
         self._on_inputs_changed(sync_cta=True)
 
         if BACKEND_URL and not self.use_mock_var.get():
+            wake_date = date.today() + timedelta(days=10)
             threading.Thread(
                 target=wake_backend_if_needed,
-                args=(BACKEND_URL,),
+                kwargs={
+                    "backend_url": BACKEND_URL,
+                    "origin_city": DEFAULT_ORIGIN_CITY,
+                    "destination_city": DEFAULT_DESTINATION_CITY,
+                    "travel_date": wake_date,
+                    "app_token": APP_CLIENT_TOKEN,
+                },
                 daemon=True,
             ).start()
 
@@ -2694,7 +2786,13 @@ class JourneyOptimizerApp:
 
     def _sync_cta_label(self) -> None:
         m = self.mode_var.get()
-        self.cta_btn_var.set("Find Trains" if m == "rail" else ("Find Flights" if m == "flight" else "Find Routes"))
+        cta = "Find Trains" if m == "rail" else ("Find Flights" if m == "flight" else "Find Routes")
+        self.cta_btn_var.set(cta)
+        if not self._has_searched and hasattr(self, "results_table"):
+            self.banner_var.set(f"Ready — click '{cta}' to search (no API calls until you search).")
+            self.results_table.set_empty_message(
+                f"No routes loaded yet.\nClick '{cta}' to view available routes."
+            )
 
     def _on_map_pick_city(self, target: str, city_name: str) -> None:
         if target == "origin":
@@ -2712,21 +2810,50 @@ class JourneyOptimizerApp:
             summary = f"#{route.rank} · ₹{route.total_cost_inr:,.0f} · {format_duration(route.total_duration_minutes)}"
             self.map_3d.set_result_route(route, summary=summary)
 
-    def _switch_view(self, view: str) -> None:
-        self._active_view = view
-        if view == "explore":
-            self.results_container.pack_forget()
-            self.explore_container.pack(fill=tk.BOTH, expand=True)
-            self.view_btn_var.set("Results")
+    def _apply_panel_layout(self) -> None:
+        self.explore_container.grid_forget()
+        self.results_container.grid_forget()
+        self.empty_stage_frame.grid_forget()
+
+        self.stage_frame.grid_columnconfigure(0, weight=0, uniform="")
+        self.stage_frame.grid_columnconfigure(1, weight=0, uniform="")
+
+        if self._show_map_panel and self._show_results_panel:
+            self.stage_frame.grid_columnconfigure(0, weight=48, uniform="split")
+            self.stage_frame.grid_columnconfigure(1, weight=52, uniform="split")
+            self.explore_container.grid(row=0, column=0, sticky=tk.NSEW, padx=(0, 5))
+            self.results_container.grid(row=0, column=1, sticky=tk.NSEW, padx=(5, 0))
             self.map_3d.set_active(True)
+        elif self._show_map_panel:
+            self.stage_frame.grid_columnconfigure(0, weight=1)
+            self.explore_container.grid(row=0, column=0, sticky=tk.NSEW)
+            self.map_3d.set_active(True)
+        elif self._show_results_panel:
+            self.stage_frame.grid_columnconfigure(0, weight=1)
+            self.results_container.grid(row=0, column=0, sticky=tk.NSEW)
+            self.map_3d.set_active(False)
         else:
-            self.explore_container.pack_forget()
-            self.results_container.pack(fill=tk.BOTH, expand=True)
-            self.view_btn_var.set("3D Map")
+            self.stage_frame.grid_columnconfigure(0, weight=1)
+            self.empty_stage_frame.grid(row=0, column=0, sticky=tk.NSEW)
             self.map_3d.set_active(False)
 
-    def _toggle_view(self) -> None:
-        self._switch_view("results" if self._active_view == "explore" else "explore")
+        self.map_toggle_var.set("Hide Map" if self._show_map_panel else "Show Map")
+        self.results_toggle_var.set("Hide Routes" if self._show_results_panel else "Show Routes")
+
+    def _set_panel_visibility(
+        self, show_map: bool | None = None, show_results: bool | None = None
+    ) -> None:
+        if show_map is not None:
+            self._show_map_panel = show_map
+        if show_results is not None:
+            self._show_results_panel = show_results
+        self._apply_panel_layout()
+
+    def _toggle_map_panel(self) -> None:
+        self._set_panel_visibility(show_map=not self._show_map_panel)
+
+    def _toggle_results_panel(self) -> None:
+        self._set_panel_visibility(show_results=not self._show_results_panel)
 
     def _configure_theme(self) -> None:
         style = ttk.Style(self.root)
@@ -2893,30 +3020,66 @@ class JourneyOptimizerApp:
         theme_btn.pack(side=tk.RIGHT, padx=(8, 0))
         self._rounded_buttons.append(theme_btn)
 
-        view_btn = RoundedButton(
+        results_toggle_btn = RoundedButton(
             header,
-            textvariable=self.view_btn_var,
-            command=self._toggle_view,
+            textvariable=self.results_toggle_var,
+            command=self._toggle_results_panel,
             radius=12,
-            padx=14,
+            padx=12,
             pady=6,
             palette=p,
             surface_key="bg",
         )
-        view_btn.pack(side=tk.RIGHT, padx=(8, 0))
-        self._rounded_buttons.append(view_btn)
+        results_toggle_btn.pack(side=tk.RIGHT, padx=(8, 0))
+        self._rounded_buttons.append(results_toggle_btn)
 
-        # ── 2. Main Stage (3D Initial Page OR Results Table) ─────────────────
-        stage = tk.Frame(outer, bg=p["bg"])
-        stage.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
-        self._themed_frames.append((stage, "bg"))
-
-        # View A: Interactive 3D India Viewport (default initial page)
-        self.explore_container = tk.Frame(
-            stage, bg=p["border"], padx=1, pady=1
+        map_toggle_btn = RoundedButton(
+            header,
+            textvariable=self.map_toggle_var,
+            command=self._toggle_map_panel,
+            radius=12,
+            padx=12,
+            pady=6,
+            palette=p,
+            surface_key="bg",
         )
-        self.explore_container.pack(fill=tk.BOTH, expand=True)
+        map_toggle_btn.pack(side=tk.RIGHT, padx=(8, 0))
+        self._rounded_buttons.append(map_toggle_btn)
+
+        # ── 2. Main Stage (Side-by-side: Left Map | Right Routes) ────────────
+        self.stage_frame = tk.Frame(outer, bg=p["bg"])
+        self.stage_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+        self.stage_frame.grid_rowconfigure(0, weight=1)
+        self._themed_frames.append((self.stage_frame, "bg"))
+
+        # Left Panel: Interactive 3D Corridor Map (with close button)
+        self.explore_container = tk.Frame(
+            self.stage_frame, bg=p["border"], padx=1, pady=1
+        )
         self._themed_frames.append((self.explore_container, "border"))
+
+        map_bar = tk.Frame(self.explore_container, bg=p["surface_alt"], padx=10, pady=5)
+        map_bar.pack(fill=tk.X)
+        self._themed_frames.append((map_bar, "surface_alt"))
+        map_bar_lbl = tk.Label(
+            map_bar, text="🗺 Corridor Map",
+            bg=p["surface_alt"], fg=p["fg"], font=_gui_font(10, bold=True), anchor=tk.W
+        )
+        map_bar_lbl.pack(side=tk.LEFT)
+        self._themed_labels.append((map_bar_lbl, "surface_alt", "fg"))
+        close_map_btn = RoundedButton(
+            map_bar,
+            text="× Close",
+            command=lambda: self._set_panel_visibility(show_map=False),
+            radius=8,
+            padx=8,
+            pady=2,
+            font=_gui_font(9, bold=True),
+            palette=p,
+            surface_key="surface_alt",
+        )
+        close_map_btn.pack(side=tk.RIGHT)
+        self._rounded_buttons.append(close_map_btn)
 
         self.map_3d = IndiaMap3DCanvas(
             self.explore_container,
@@ -2924,25 +3087,126 @@ class JourneyOptimizerApp:
             city_coords=self._city_coords,
             on_pick_city=self._on_map_pick_city,
             on_mode_change=self._on_map_mode_change,
-            on_open_results=lambda: self._switch_view("results"),
+            on_open_results=lambda: self._set_panel_visibility(show_results=True),
         )
         self.map_3d.pack(fill=tk.BOTH, expand=True)
 
-        # View B: Search Results & Route Breakdowns
-        self.results_container = tk.Frame(stage, bg=p["bg"])
-        self._themed_frames.append((self.results_container, "bg"))
-
-        summary = ttk.LabelFrame(self.results_container, text="Summary", padding=10)
-        summary.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(summary, textvariable=self.banner_var, style="Banner.TLabel").pack(anchor=tk.W)
-        ttk.Label(summary, textvariable=self.hubs_var, style="CardSub.TLabel", wraplength=1160).pack(
-            anchor=tk.W, pady=(4, 0)
+        # Right Panel: Routes & Breakdowns (empty initially, with close button)
+        self.results_container = tk.Frame(
+            self.stage_frame, bg=p["border"], padx=1, pady=1
         )
+        self._themed_frames.append((self.results_container, "border"))
+
+        results_inner = tk.Frame(self.results_container, bg=p["surface"])
+        results_inner.pack(fill=tk.BOTH, expand=True)
+        self._themed_frames.append((results_inner, "surface"))
+
+        res_bar = tk.Frame(results_inner, bg=p["surface_alt"], padx=10, pady=5)
+        res_bar.pack(fill=tk.X)
+        self._themed_frames.append((res_bar, "surface_alt"))
+        res_bar_lbl = tk.Label(
+            res_bar, text="📋 Available Routes",
+            bg=p["surface_alt"], fg=p["fg"], font=_gui_font(10, bold=True), anchor=tk.W
+        )
+        res_bar_lbl.pack(side=tk.LEFT)
+        self._themed_labels.append((res_bar_lbl, "surface_alt", "fg"))
+        close_res_btn = RoundedButton(
+            res_bar,
+            text="× Close",
+            command=lambda: self._set_panel_visibility(show_results=False),
+            radius=8,
+            padx=8,
+            pady=2,
+            font=_gui_font(9, bold=True),
+            palette=p,
+            surface_key="surface_alt",
+        )
+        close_res_btn.pack(side=tk.RIGHT)
+        self._rounded_buttons.append(close_res_btn)
+
+        summary = tk.Frame(results_inner, bg=p["surface"], padx=10, pady=8)
+        summary.pack(fill=tk.X)
+        self._themed_frames.append((summary, "surface"))
+        banner_lbl = tk.Label(
+            summary,
+            textvariable=self.banner_var,
+            bg=p["surface"],
+            fg=p["fg"],
+            font=_gui_font(10, bold=True),
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=560,
+        )
+        banner_lbl.pack(fill=tk.X, anchor=tk.W)
+        self._themed_labels.append((banner_lbl, "surface", "fg"))
+        hubs_lbl = tk.Label(
+            summary,
+            textvariable=self.hubs_var,
+            bg=p["surface"],
+            fg=p["muted"],
+            font=_gui_font(9),
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=560,
+        )
+        hubs_lbl.pack(fill=tk.X, anchor=tk.W, pady=(2, 0))
+        self._themed_labels.append((hubs_lbl, "surface", "muted"))
+
+        sep_res = tk.Frame(results_inner, bg=p["border"], height=1)
+        sep_res.pack(fill=tk.X)
+        self._themed_frames.append((sep_res, "border"))
 
         self.results_table = ResultsTable(
-            self.results_container, palette=p, on_select_route=self._on_select_route
+            results_inner, palette=p, on_select_route=self._on_select_route
         )
         self.results_table.pack(fill=tk.BOTH, expand=True)
+        self.results_table.render_routes([])
+
+        # Empty-state panel when both map & routes are closed
+        self.empty_stage_frame = tk.Frame(self.stage_frame, bg=p["surface"], padx=24, pady=24)
+        self._themed_frames.append((self.empty_stage_frame, "surface"))
+        empty_box = tk.Frame(self.empty_stage_frame, bg=p["surface"])
+        empty_box.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
+        self._themed_frames.append((empty_box, "surface"))
+        empty_lbl = tk.Label(
+            empty_box,
+            text="Both panels are hidden.",
+            bg=p["surface"],
+            fg=p["muted"],
+            font=_gui_font(12, bold=True),
+        )
+        empty_lbl.pack(pady=(0, 12))
+        self._themed_labels.append((empty_lbl, "surface", "muted"))
+        empty_btns = tk.Frame(empty_box, bg=p["surface"])
+        empty_btns.pack()
+        self._themed_frames.append((empty_btns, "surface"))
+        reopen_map_btn = RoundedButton(
+            empty_btns,
+            text="Show Map",
+            command=lambda: self._set_panel_visibility(show_map=True),
+            radius=10,
+            padx=14,
+            pady=6,
+            palette=p,
+            surface_key="surface",
+        )
+        reopen_map_btn.pack(side=tk.LEFT, padx=6)
+        self._rounded_buttons.append(reopen_map_btn)
+        reopen_res_btn = RoundedButton(
+            empty_btns,
+            text="Show Routes",
+            command=lambda: self._set_panel_visibility(show_results=True),
+            radius=10,
+            padx=14,
+            pady=6,
+            accent=True,
+            palette=p,
+            surface_key="surface",
+        )
+        reopen_res_btn.pack(side=tk.LEFT, padx=6)
+        self._rounded_buttons.append(reopen_res_btn)
+
+        self._apply_panel_layout()
 
         # ── 3. Floating 3D Elevated Command Dock ─────────────────────────────
         self.dock_canvas = tk.Canvas(outer, bg=p["bg"], highlightthickness=0, bd=0, height=82)
@@ -3211,6 +3475,9 @@ class JourneyOptimizerApp:
 
         self._search_gen += 1
         gen = self._search_gen
+        self._has_searched = True
+        if not self._show_results_panel:
+            self._set_panel_visibility(show_results=True)
         self.banner_var.set("Searching nearest stations and schedules...")
 
         def _worker() -> None:
@@ -3309,9 +3576,10 @@ class JourneyOptimizerApp:
                 f"{result.origin_city.name} → {result.destination_city.name} on {travel_date.isoformat()} "
                 f"(+{result.days_ahead}d): No matching routes found."
             )
-            self.map_3d.set_result_route(None, summary="No matching routes found")
+            self.map_3d.set_result_routes([], selected=None, summary="No matching routes found")
+            self.results_table.set_empty_message("No matching routes found.")
             self.results_table.render_routes([])
-            self._switch_view("results")
+            self._set_panel_visibility(show_results=True)
             return
 
         best = result.routes[0]
@@ -3329,11 +3597,12 @@ class JourneyOptimizerApp:
 
         self.results_table.render_routes(result.routes)
         self.detail_var.set(format_route_breakdown(best))
-        self.map_3d.set_result_route(
-            best,
+        self.map_3d.set_result_routes(
+            result.routes,
+            selected=best,
             summary=f"Best #{best.rank}: ₹{best.total_cost_inr:,.0f} · {format_duration(best.total_duration_minutes)} ({len(result.routes)} routes)",
         )
-        self._switch_view("results")
+        self._set_panel_visibility(show_results=True)
 
 
 def main() -> int:
