@@ -83,6 +83,29 @@ def should_wake_backend(
     return (now - last) >= cooldown_seconds
 
 
+def _is_retryable_backend_response(resp: httpx.Response) -> bool:
+    """Return True for transient cold-start/gateway HTTP errors (500, 503, 504, and non-auth 502)."""
+    if resp.status_code in {500, 503, 504}:
+        return True
+    if resp.status_code == 502:
+        detail = ""
+        try:
+            detail = str(resp.json().get("detail") or "").lower()
+        except Exception:
+            detail = ""
+        permanent_markers = (
+            "authentication failed",
+            "invalid api key",
+            "not configured",
+            "credit",
+            "http 401",
+            "http 402",
+            "http 403",
+        )
+        return not any(marker in detail for marker in permanent_markers)
+    return False
+
+
 def _post_optimize_with_500_retry(
     url: str,
     payload: dict[str, object],
@@ -91,21 +114,44 @@ def _post_optimize_with_500_retry(
     max_500_attempts: int = BACKEND_MAX_HTTP_500_ATTEMPTS,
     retry_delays: tuple[float, ...] = BACKEND_RETRY_BACKOFF_SECONDS,
     client: httpx.Client | None = None,
+    on_retry: Callable[[int, int], None] | None = None,
 ) -> httpx.Response:
-    """POST to /api/optimize, retrying up to max_500_attempts total on HTTP 500."""
+    """POST to /api/optimize, retrying up to max_500_attempts total on 500/502/503/504 or transient DNS/network errors."""
     attempts = max(1, int(max_500_attempts))
     last_resp: httpx.Response | None = None
+    last_exc: httpx.HTTPError | None = None
     for attempt in range(attempts):
-        if client is not None:
-            resp = client.post(url, json=payload, headers=headers, timeout=timeout)
-        else:
-            resp = httpx.post(url, json=payload, headers=headers, timeout=timeout)
+        try:
+            if client is not None:
+                resp = client.post(url, json=payload, headers=headers, timeout=timeout)
+            else:
+                resp = httpx.post(url, json=payload, headers=headers, timeout=timeout)
+        except (
+            httpx.ConnectError,
+            httpx.ConnectTimeout,
+            httpx.ReadTimeout,
+            httpx.RemoteProtocolError,
+        ) as exc:
+            last_exc = exc
+            if attempt == attempts - 1:
+                raise
+            if on_retry is not None:
+                on_retry(attempt + 2, attempts)
+            delay = retry_delays[min(attempt, len(retry_delays) - 1)] if retry_delays else 0.0
+            if delay > 0:
+                time.sleep(delay)
+            continue
+
         last_resp = resp
-        if resp.status_code != 500 or attempt == attempts - 1:
+        if not _is_retryable_backend_response(resp) or attempt == attempts - 1:
             return resp
+        if on_retry is not None:
+            on_retry(attempt + 2, attempts)
         delay = retry_delays[min(attempt, len(retry_delays) - 1)] if retry_delays else 0.0
         if delay > 0:
             time.sleep(delay)
+    if last_exc is not None:
+        raise last_exc
     assert last_resp is not None
     return last_resp
 
@@ -195,6 +241,7 @@ def fetch_routes_from_backend(
     max_500_attempts: int = BACKEND_MAX_HTTP_500_ATTEMPTS,
     retry_delays: tuple[float, ...] = BACKEND_RETRY_BACKOFF_SECONDS,
     state_path: Path = BACKEND_STATE_PATH,
+    on_retry: Callable[[int, int], None] | None = None,
 ) -> OptimizationResult:
     """Call POST {backend_url}/api/optimize (retrying up to 3 total attempts on HTTP 500)."""
     url = f"{backend_url.rstrip('/')}/api/optimize"
@@ -226,6 +273,7 @@ def fetch_routes_from_backend(
             max_500_attempts=max_500_attempts,
             retry_delays=retry_delays,
             client=client,
+            on_retry=on_retry,
         )
     except httpx.HTTPError as exc:
         raise RuntimeError(f"Could not reach backend server: {exc}") from exc
@@ -3467,6 +3515,27 @@ class JourneyOptimizerApp:
 
         mode_val = self.mode_var.get()
         mode_filter: TransportMode | None = None if mode_val == "all" else mode_val  # type: ignore[assignment]
+        days_ahead = (travel_date - date.today()).days
+        if mode_val in {"rail", "all"} and days_ahead > TRAIN_BOOKING_WINDOW_DAYS:
+            if show_error_dialog:
+                if mode_val == "rail":
+                    msg = (
+                        f"The selected date ({travel_date.isoformat()}) is {days_ahead} days away, "
+                        f"which exceeds the {TRAIN_BOOKING_WINDOW_DAYS}-day IRCTC advance booking window.\n\n"
+                        "Please choose a date within 60 days or switch Mode to 'flight' / 'all'."
+                    )
+                else:
+                    msg = (
+                        f"The selected date ({travel_date.isoformat()}) is {days_ahead} days away, "
+                        f"which exceeds the {TRAIN_BOOKING_WINDOW_DAYS}-day IRCTC advance booking window.\n\n"
+                        "Trains will be skipped for this search; checking flights only (180-day window)."
+                    )
+                messagebox.showwarning("Booking Window Exceeded", msg)
+            if mode_val == "rail":
+                self.banner_var.set(
+                    f"Date exceeds {TRAIN_BOOKING_WINDOW_DAYS}-day IRCTC booking window ({days_ahead}d ahead)."
+                )
+                return
         pref: PreferenceMode = self.preference_var.get()  # type: ignore[assignment]
         use_mock = self.use_mock_var.get()
         origin_city = self.origin_var.get().strip()
@@ -3500,6 +3569,16 @@ class JourneyOptimizerApp:
                         max_trains_total=MAX_TRAINS_TOTAL,
                         use_mock=use_mock,
                         app_token=APP_CLIENT_TOKEN,
+                        on_retry=lambda nxt, total: self.root.after(
+                            0,
+                            lambda n=nxt, t=total: (
+                                self.banner_var.set(
+                                    f"Backend waking up / connection hiccup — retrying ({n}/{t})..."
+                                )
+                                if gen == self._search_gen
+                                else None
+                            ),
+                        ),
                     )
                 else:
                     result = optimize_routes(

@@ -17,18 +17,30 @@ class DiskResponseCache:
 
     def __init__(self, db_path: Path | str | None = None) -> None:
         if db_path is None:
-            CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            resolved = str(CACHE_DIR / "api_cache.sqlite")
+            try:
+                CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                resolved = str(CACHE_DIR / "api_cache.sqlite")
+            except OSError:
+                resolved = ":memory:"
         elif str(db_path) == ":memory:":
             resolved = ":memory:"
         else:
             path_obj = Path(db_path)
-            path_obj.parent.mkdir(parents=True, exist_ok=True)
-            resolved = str(path_obj)
+            try:
+                path_obj.parent.mkdir(parents=True, exist_ok=True)
+                resolved = str(path_obj)
+            except OSError:
+                resolved = ":memory:"
 
         self.db_path = resolved
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        try:
+            self._conn = sqlite3.connect(
+                self.db_path, check_same_thread=False, timeout=15.0
+            )
+        except sqlite3.Error:
+            self.db_path = ":memory:"
+            self._conn = sqlite3.connect(":memory:", check_same_thread=False)
         with self._lock:
             self._conn.executescript(
                 """

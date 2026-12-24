@@ -247,3 +247,145 @@ def test_http_500_retries_three_total_attempts_for_wake_and_search(
     )
     assert attempt_num == 2
     assert len(parsed.routes) > 0
+
+
+def test_server_unhandled_exception_returns_redacted_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_CLIENT_TOKEN", "tok-abc")
+    monkeypatch.setenv("IRCTC_DEV_API_KEY", "SUPERSECRETKEY1234")
+    server._reset_rate_limiter()
+
+    def _boom(**_kwargs):  # type: ignore[no-untyped-def]
+        raise KeyError("bad payload containing SUPERSECRETKEY1234")
+
+    monkeypatch.setattr(server, "optimize_routes", _boom)
+    tc = TestClient(server.app)
+    resp = tc.post(
+        "/api/optimize",
+        json={
+            "origin_city": "Ropar",
+            "destination_city": "Lucknow",
+            "travel_date": (date.today() + timedelta(days=10)).isoformat(),
+            "mode_filter": "rail",
+            "use_mock": True,
+        },
+        headers={"X-App-Token": "tok-abc"},
+    )
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert "KeyError" in detail
+    assert "SUPERSECRETKEY1234" not in detail
+    assert "[REDACTED]" in detail
+
+
+def test_parallel_batch_handles_rate_limit_without_crashing() -> None:
+    from models import Hub
+    from providers.trains import IrctcDevTrainProvider, _RateLimitReached
+
+    provider = IrctcDevTrainProvider(
+        api_key="dummy-key",
+        requests_per_minute=0,
+        max_workers=4,
+    )
+    orig = Hub(
+        code="CDG", name="Chandigarh", city="Chandigarh", state="Chandigarh",
+        mode="rail", tier="major", latitude=30.7, longitude=76.8,
+    )
+    dest = Hub(
+        code="LKO", name="Lucknow", city="Lucknow", state="Uttar Pradesh",
+        mode="rail", tier="major", latitude=26.8, longitude=80.9,
+    )
+
+    def _always_rl(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise _RateLimitReached(45.0)
+
+    provider._build_train_class_legs = _always_rl  # type: ignore[method-assign]
+    tasks = [
+        (orig, dest, {"train_no": "12232"}, None),
+        (orig, dest, {"train_no": "15012"}, None),
+    ]
+    legs, deferred, retry_after = provider.fetch_prioritized_batch(
+        tasks, date.today() + timedelta(days=10)
+    )
+    assert legs == []
+    assert deferred == 2
+    assert retry_after == 45
+
+
+def test_retry_handles_transient_502_and_dns_but_skips_auth_502(tmp_path) -> None:
+    import httpx
+
+    future_date = date.today() + timedelta(days=10)
+    ok_payload = {
+        "origin_city": {"name": "Ropar", "state": "Punjab", "latitude": 30.9, "longitude": 76.5},
+        "destination_city": {"name": "Lucknow", "state": "UP", "latitude": 26.8, "longitude": 80.9},
+        "routes": [],
+        "included_origin_hubs": [],
+        "excluded_origin_hubs": [],
+        "included_dest_hubs": [],
+        "excluded_dest_hubs": [],
+        "days_ahead": 10,
+    }
+
+    # 1. Transient 502 (HTML/empty) + DNS ConnectError -> succeeds on attempt #3
+    attempts = 0
+
+    class _TransientClient:
+        def post(self, url, json, headers, timeout):  # type: ignore[no-untyped-def]
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                return httpx.Response(502, text="<html>Bad Gateway</html>")
+            if attempts == 2:
+                raise httpx.ConnectError("Unable to resolve host")
+            return httpx.Response(200, json=ok_payload)
+
+    res = gui.fetch_routes_from_backend(
+        backend_url="http://fake-render",
+        origin_city="Ropar",
+        destination_city="Lucknow",
+        travel_date=future_date,
+        origin_radius_km=80.0,
+        dest_radius_km=80.0,
+        preference="balanced",
+        mode_filter="rail",
+        max_budget_inr=None,
+        preferred_classes=("SL", "3A"),
+        max_classes_per_train=2,
+        strict_classes=False,
+        client=_TransientClient(),  # type: ignore[arg-type]
+        retry_delays=(),
+        state_path=tmp_path / "transient.json",
+    )
+    assert attempts == 3
+    assert res.origin_city.name == "Ropar"
+
+    # 2. Permanent auth 502 -> fails immediately after 1 attempt
+    auth_attempts = 0
+
+    class _Auth502Client:
+        def post(self, url, json, headers, timeout):  # type: ignore[no-untyped-def]
+            nonlocal auth_attempts
+            auth_attempts += 1
+            return httpx.Response(502, json={"detail": "authentication failed (HTTP 401)"})
+
+    with pytest.raises(RuntimeError, match="HTTP 502"):
+        gui.fetch_routes_from_backend(
+            backend_url="http://fake-render",
+            origin_city="Ropar",
+            destination_city="Lucknow",
+            travel_date=future_date,
+            origin_radius_km=80.0,
+            dest_radius_km=80.0,
+            preference="balanced",
+            mode_filter="rail",
+            max_budget_inr=None,
+            preferred_classes=("SL", "3A"),
+            max_classes_per_train=2,
+            strict_classes=False,
+            client=_Auth502Client(),  # type: ignore[arg-type]
+            retry_delays=(),
+            state_path=tmp_path / "auth502.json",
+        )
+    assert auth_attempts == 1

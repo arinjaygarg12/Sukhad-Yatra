@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 import threading
@@ -24,6 +25,18 @@ from optimizer import optimize_routes
 from providers import get_flight_provider, get_hub_provider, get_train_provider
 
 load_dotenv()
+
+logger = logging.getLogger(__name__)
+
+
+def _redact_secrets(message: str) -> str:
+    """Strip any configured secret env values from error details returned to clients."""
+    redacted = message
+    for env_key in ("IRCTC_DEV_API_KEY", "IGNAV_API_KEY", "APP_CLIENT_TOKEN"):
+        secret = os.getenv(env_key, "").strip()
+        if secret and len(secret) >= 4:
+            redacted = redacted.replace(secret, "[REDACTED]")
+    return redacted[:300]
 
 # Disable interactive Swagger docs in production
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -118,8 +131,12 @@ def optimize_endpoint(req: OptimizeRequest) -> dict[str, object]:
             flight_provider=get_flight_provider(force_mock=req.use_mock),
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=_redact_secrets(str(exc))) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=_redact_secrets(str(exc))) from exc
+    except Exception as exc:
+        logger.exception("Unhandled error in /api/optimize")
+        safe_msg = _redact_secrets(f"{type(exc).__name__}: {exc}")
+        raise HTTPException(status_code=500, detail=safe_msg) from exc
 
     return result.model_dump(mode="json")

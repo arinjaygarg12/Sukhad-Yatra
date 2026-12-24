@@ -1414,23 +1414,29 @@ class IrctcDevTrainProvider:
         if self.max_workers > 1 and self.requests_per_minute <= 0 and len(capped_tasks) > 1:
             def _run_task(
                 task: tuple[Hub, Hub, dict[str, Any], float | None],
-            ) -> list[tuple[Hub, Hub, TransitLeg]]:
+            ) -> tuple[list[tuple[Hub, Hub, TransitLeg]], int | None]:
                 o_h, d_h, tr, m_fare = task
-                legs = self._build_train_class_legs(
-                    tr,
-                    travel_date,
-                    preferred_classes=preferred_classes,
-                    max_transit_fare_inr=m_fare,
-                    pace_rate_limit=False,
-                    max_classes=max_classes,
-                    strict_classes=strict_classes,
-                )
-                return [(o_h, d_h, lg) for lg in legs]
+                try:
+                    legs = self._build_train_class_legs(
+                        tr,
+                        travel_date,
+                        preferred_classes=preferred_classes,
+                        max_transit_fare_inr=m_fare,
+                        pace_rate_limit=False,
+                        max_classes=max_classes,
+                        strict_classes=strict_classes,
+                    )
+                    return ([(o_h, d_h, lg) for lg in legs], None)
+                except _RateLimitReached as exc:
+                    return ([(o_h, d_h, lg) for lg in exc.partial_legs], exc.wait_seconds)
 
             with ThreadPoolExecutor(max_workers=min(self.max_workers, len(capped_tasks))) as pool:
-                for chunk in pool.map(_run_task, capped_tasks):
+                for chunk, wait_sec in pool.map(_run_task, capped_tasks):
                     results.extend(chunk)
-            return (results, 0, 0)
+                    if wait_sec is not None:
+                        deferred += 1
+                        retry_after = max(retry_after, wait_sec)
+            return (results, deferred, retry_after)
 
         for idx, (o_hub, d_hub, train, max_fare) in enumerate(capped_tasks):
             try:
