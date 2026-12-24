@@ -923,6 +923,9 @@ def format_route_card_data(route: RouteOption) -> dict[str, object]:
             f"Total: ₹{route.total_cost_inr:,.0f} · {format_duration(route.total_duration_minutes)} · Score {route.score:.3f}",
         ]
 
+    origin_nearby = (route.origin_hub.distance_from_origin_km or 0.0) > 15.0
+    dest_nearby = (route.dest_hub.distance_from_destination_km or 0.0) > 15.0
+
     return {
         "rank": f"#{route.rank}",
         "corridor": corridor,
@@ -930,6 +933,7 @@ def format_route_card_data(route: RouteOption) -> dict[str, object]:
         "train_lines": train_lines,
         "avail_pills": avail_pills,
         "breakdown_lines": breakdown_lines,
+        "is_nearby": origin_nearby or dest_nearby,
     }
 
 
@@ -2564,6 +2568,16 @@ class ResultsTable(ttk.Frame):
                 avail_box, text=str(pill_text), bg=pill_bg, fg=pill_fg,
                 font=_gui_font(10, bold=True), padx=8, pady=3
             ).pack(anchor=tk.E, pady=2)
+        if data.get("is_nearby"):
+            tk.Label(
+                avail_box,
+                text="Nearby station",
+                bg=row_bg,
+                fg=p["muted"],
+                font=_gui_font(9),
+                padx=2,
+                pady=1,
+            ).pack(anchor=tk.E, pady=(2, 0))
 
         drawer = tk.Frame(row_wrap, bg=p["surface_alt"], padx=14, pady=10)
         tk.Label(

@@ -8,7 +8,7 @@ build/
 dist/
 *.spec
 # Android APK project, build outputs, and keystore/bundled assets
-android/
+android/app/src/main/assets/env.txt
 build_apk.sh
 data/corridor_counts.json
 *.apk

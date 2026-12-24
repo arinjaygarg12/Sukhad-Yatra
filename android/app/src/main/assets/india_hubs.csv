@@ -1,0 +1,221 @@
+code,name,city,state,mode,tier,latitude,longitude
+RPAR,Rupnagar Railway Station,Rupnagar,Punjab,rail,regional,30.9686,76.5269
+SIR,Sirhind Junction,Sirhind,Punjab,rail,junction,30.6256,76.3845
+CDG,Chandigarh Junction,Chandigarh,Chandigarh,rail,major,30.7016,76.8219
+RPJ,Rajpura Junction,Rajpura,Punjab,rail,junction,30.4836,76.5934
+LDH,Ludhiana Junction,Ludhiana,Punjab,rail,major,30.9120,75.8536
+PTA,Patiala Railway Station,Patiala,Punjab,rail,regional,30.3400,76.3869
+UMB,Ambala Cantt Junction,Ambala,Haryana,rail,major,30.3372,76.8261
+KLK,Kalka Railway Station,Kalka,Haryana,rail,regional,30.8387,76.9365
+JUC,Jalandhar City Junction,Jalandhar,Punjab,rail,major,31.3264,75.5957
+ASR,Amritsar Junction,Amritsar,Punjab,rail,major,31.6331,74.8672
+JAT,Jammu Tawi,Jammu,Jammu and Kashmir,rail,major,32.7072,74.8797
+SVDK,Shri Mata Vaishno Devi Katra,Katra,Jammu and Kashmir,rail,major,32.9873,74.9482
+DDN,Dehradun Terminal,Dehradun,Uttarakhand,rail,major,30.3142,78.0332
+HW,Haridwar Junction,Haridwar,Uttarakhand,rail,major,29.9479,78.1558
+SRE,Saharanpur Junction,Saharanpur,Uttar Pradesh,rail,junction,29.9640,77.5476
+PNP,Panipat Junction,Panipat,Haryana,rail,junction,29.3909,76.9635
+NDLS,New Delhi Railway Station,Delhi,Delhi,rail,major,28.6419,77.2219
+NZM,Hazrat Nizamuddin,Delhi,Delhi,rail,major,28.5880,77.2530
+ANVT,Anand Vihar Terminal,Delhi,Delhi,rail,major,28.6469,77.3160
+GZB,Ghaziabad Junction,Ghaziabad,Uttar Pradesh,rail,junction,28.6531,77.4287
+MB,Moradabad Junction,Moradabad,Uttar Pradesh,rail,junction,28.8315,78.7712
+BE,Bareilly Junction,Bareilly,Uttar Pradesh,rail,junction,28.3471,79.4139
+SPN,Shahjahanpur Junction,Shahjahanpur,Uttar Pradesh,rail,regional,27.8832,79.9140
+STP,Sitapur Junction,Sitapur,Uttar Pradesh,rail,regional,27.5612,80.6845
+LKO,Lucknow Charbagh NR,Lucknow,Uttar Pradesh,rail,major,26.8316,80.9218
+LJN,Lucknow Junction NER,Lucknow,Uttar Pradesh,rail,major,26.8305,80.9163
+BBK,Barabanki Junction,Barabanki,Uttar Pradesh,rail,junction,26.9255,81.1904
+ON,Unnao Junction,Unnao,Uttar Pradesh,rail,junction,26.5446,80.4910
+CNB,Kanpur Central,Kanpur,Uttar Pradesh,rail,major,26.4539,80.3512
+GOY,Govindpuri,Kanpur,Uttar Pradesh,rail,major,26.4544,80.3132
+CPA,Kanpur Anwarganj,Kanpur,Uttar Pradesh,rail,junction,26.4562,80.3284
+RBL,Rae Bareli Junction,Rae Bareli,Uttar Pradesh,rail,junction,26.2300,81.2400
+AYC,Ayodhya Cantt,Ayodhya,Uttar Pradesh,rail,junction,26.7689,82.1337
+AY,Ayodhya Dham Junction,Ayodhya,Uttar Pradesh,rail,major,26.7918,82.2015
+SLN,Sultanpur Junction,Sultanpur,Uttar Pradesh,rail,junction,26.2623,82.0672
+GKP,Gorakhpur Junction,Gorakhpur,Uttar Pradesh,rail,major,26.7595,83.3812
+BSB,Varanasi Junction,Varanasi,Uttar Pradesh,rail,major,25.3269,82.9862
+BSBS,Banaras,Varanasi,Uttar Pradesh,rail,major,25.3081,82.9718
+DDU,Pt. DD Upadhyaya Junction,Mughalsarai,Uttar Pradesh,rail,major,25.2801,83.1190
+PRYJ,Prayagraj Junction,Prayagraj,Uttar Pradesh,rail,major,25.4450,81.8299
+AGC,Agra Cantt,Agra,Uttar Pradesh,rail,major,27.1583,77.9897
+MTJ,Mathura Junction,Mathura,Uttar Pradesh,rail,junction,27.4764,77.6743
+GWL,Gwalior Junction,Gwalior,Uttar Pradesh,rail,major,26.2145,78.1819
+VGLJ,Virangana Lakshmibai Jhansi,Jhansi,Uttar Pradesh,rail,major,25.4398,78.5542
+JP,Jaipur Junction,Jaipur,Rajasthan,rail,major,26.9196,75.7878
+AII,Ajmer Junction,Ajmer,Rajasthan,rail,major,26.4557,74.6378
+JU,Jodhpur Junction,Jodhpur,Rajasthan,rail,major,26.2838,73.0226
+UDZ,Udaipur City,Udaipur,Rajasthan,rail,major,24.5688,73.6997
+KOTA,Kota Junction,Kota,Rajasthan,rail,major,25.2233,75.8811
+DKNT,Dakaniya Talav,Kota,Rajasthan,rail,regional,25.1340,75.8548
+BUDI,Bundi Railway Station,Bundi,Rajasthan,rail,regional,25.4307,75.6373
+RMA,Ramganj Mandi Junction,Ramganj Mandi,Rajasthan,rail,junction,24.6494,75.9420
+SWM,Sawai Madhopur Junction,Sawai Madhopur,Rajasthan,rail,major,26.0176,76.3489
+PNBE,Patna Junction,Patna,Bihar,rail,major,25.6033,85.1370
+GAYA,Gaya Junction,Gaya,Bihar,rail,major,24.8035,84.9998
+MFP,Muzaffarpur Junction,Muzaffarpur,Bihar,rail,major,26.1228,85.3827
+RNC,Ranchi Junction,Ranchi,Jharkhand,rail,major,23.3522,85.3347
+TATA,Tatanagar Junction,Jamshedpur,Jharkhand,rail,major,22.7689,86.1977
+DHN,Dhanbad Junction,Dhanbad,Jharkhand,rail,major,23.7920,86.4292
+HWH,Howrah Junction,Kolkata,West Bengal,rail,major,22.5839,88.3426
+SDAH,Sealdah,Kolkata,West Bengal,rail,major,22.5668,88.3709
+NJP,New Jalpaiguri,Siliguri,West Bengal,rail,major,26.6828,88.4426
+GHY,Guwahati Railway Station,Guwahati,Assam,rail,major,26.1818,91.7510
+BBS,Bhubaneswar Railway Station,Bhubaneswar,Odisha,rail,major,20.2669,85.8436
+CTC,Cuttack Junction,Cuttack,Odisha,rail,junction,20.4648,85.9016
+PURI,Puri Railway Station,Puri,Odisha,rail,major,19.8077,85.8390
+BPL,Bhopal Junction,Bhopal,Madhya Pradesh,rail,major,23.2683,77.4134
+RKMP,Rani Kamalapati,Bhopal,Madhya Pradesh,rail,major,23.2297,77.4390
+INDB,Indore Junction,Indore,Madhya Pradesh,rail,major,22.7176,75.8685
+UJN,Ujjain Junction,Ujjain,Madhya Pradesh,rail,junction,23.1783,75.7785
+JBP,Jabalpur Junction,Jabalpur,Madhya Pradesh,rail,major,23.1656,79.9510
+ET,Itarsi Junction,Itarsi,Madhya Pradesh,rail,junction,22.6075,77.7676
+R,Raipur Junction,Raipur,Chhattisgarh,rail,major,21.2571,81.6295
+BSP,Bilaspur Junction,Bilaspur,Chhattisgarh,rail,major,22.0628,82.1642
+NGP,Nagpur Junction,Nagpur,Maharashtra,rail,major,21.1523,79.0886
+CSMT,Chhatrapati Shivaji Maharaj Terminus,Mumbai,Maharashtra,rail,major,18.9398,72.8355
+LTT,Lokmanya Tilak Terminus,Mumbai,Maharashtra,rail,major,19.0695,72.8919
+MMCT,Mumbai Central,Mumbai,Maharashtra,rail,major,18.9690,72.8193
+BDTS,Bandra Terminus,Mumbai,Maharashtra,rail,major,19.0626,72.8402
+TNA,Thane Railway Station,Thane,Maharashtra,rail,junction,19.1860,72.9759
+KYN,Kalyan Junction,Kalyan,Maharashtra,rail,junction,19.2353,73.1306
+PUNE,Pune Junction,Pune,Maharashtra,rail,major,18.5289,73.8744
+LNL,Lonavala Railway Station,Lonavala,Maharashtra,rail,regional,18.7484,73.4094
+NK,Nashik Road,Nashik,Maharashtra,rail,major,19.9467,73.8419
+ADI,Ahmedabad Junction,Ahmedabad,Gujarat,rail,major,23.0264,72.6009
+SBIB,Sabarmati BG,Ahmedabad,Gujarat,rail,major,23.0730,72.5872
+BRC,Vadodara Junction,Vadodara,Gujarat,rail,major,22.3106,73.1809
+ST,Surat Railway Station,Surat,Gujarat,rail,major,21.2049,72.8409
+RJT,Rajkot Junction,Rajkot,Gujarat,rail,major,22.3075,70.8087
+SC,Secunderabad Junction,Hyderabad,Telangana,rail,major,17.4344,78.5013
+HYB,Hyderabad Deccan,Hyderabad,Telangana,rail,major,17.3924,78.4675
+KZJ,Kazipet Junction,Warangal,Telangana,rail,junction,17.9718,79.5067
+BZA,Vijayawada Junction,Vijayawada,Andhra Pradesh,rail,major,16.5186,80.6199
+VSKP,Visakhapatnam Junction,Visakhapatnam,Andhra Pradesh,rail,major,17.7224,83.2896
+TPTY,Tirupati Railway Station,Tirupati,Andhra Pradesh,rail,major,13.6285,79.4201
+SBC,KSR Bengaluru City,Bengaluru,Karnataka,rail,major,12.9781,77.5697
+YPR,Yesvantpur Junction,Bengaluru,Karnataka,rail,major,13.0238,77.5504
+KJM,Krishnarajapuram,Bengaluru,Karnataka,rail,junction,13.0001,77.6746
+SMVB,Sir M. Visvesvaraya Terminal,Bengaluru,Karnataka,rail,major,13.0057,77.6562
+MYS,Mysuru Junction,Mysuru,Karnataka,rail,major,12.3156,76.6458
+MAJN,Mangaluru Junction,Mangaluru,Karnataka,rail,major,12.8712,74.8850
+MAS,Puratchi Thalaivar Dr. MGR Chennai Central,Chennai,Tamil Nadu,rail,major,13.0827,80.2750
+MS,Chennai Egmore,Chennai,Tamil Nadu,rail,major,13.0774,80.2610
+KPD,Katpadi Junction,Vellore,Tamil Nadu,rail,junction,12.9721,79.1382
+CBE,Coimbatore Junction,Coimbatore,Tamil Nadu,rail,major,10.9970,76.9668
+MDU,Madurai Junction,Madurai,Tamil Nadu,rail,major,9.9195,78.1112
+TPJ,Tiruchirappalli Junction,Tiruchirappalli,Tamil Nadu,rail,major,10.7947,78.6852
+ERS,Ernakulam Junction,Kochi,Kerala,rail,major,9.9693,76.2908
+TCR,Thrissur Railway Station,Thrissur,Kerala,rail,junction,10.5150,76.2082
+TVC,Thiruvananthapuram Central,Thiruvananthapuram,Kerala,rail,major,8.4872,76.9525
+MTC,Meerut City Junction,Meerut,Uttar Pradesh,rail,major,28.9776,77.6751
+MUT,Meerut Cantt,Meerut,Uttar Pradesh,rail,junction,29.0160,77.6869
+ALJN,Aligarh Junction,Aligarh,Uttar Pradesh,rail,major,27.8896,78.0746
+AMH,Azamgarh Railway Station,Azamgarh,Uttar Pradesh,rail,major,26.0386,83.1606
+MAU,Mau Junction,Mau,Uttar Pradesh,rail,junction,25.9395,83.5643
+KGM,Kathgodam Railway Station,Haldwani,Uttarakhand,rail,major,29.2666,79.5463
+HDW,Haldwani Railway Station,Haldwani,Uttarakhand,rail,regional,29.2151,79.5337
+DBG,Darbhanga Junction,Darbhanga,Bihar,rail,major,26.1571,85.9076
+BGP,Bhagalpur Junction,Bhagalpur,Bihar,rail,major,25.2419,86.9768
+BKSC,Bokaro Steel City,Bokaro,Jharkhand,rail,major,23.6566,86.0850
+HSR,Hisar Junction,Hisar,Haryana,rail,major,29.1523,75.7243
+KUN,Karnal Railway Station,Karnal,Haryana,rail,junction,29.6946,76.9698
+BTI,Bathinda Junction,Bathinda,Punjab,rail,major,30.2095,74.9321
+PTK,Pathankot Junction,Pathankot,Punjab,rail,junction,32.2718,75.6444
+PTKC,Pathankot Cantt,Pathankot,Punjab,rail,major,32.2593,75.6360
+BKN,Bikaner Junction,Bikaner,Rajasthan,rail,major,28.0141,73.3166
+AWR,Alwar Junction,Alwar,Rajasthan,rail,junction,27.5593,76.6213
+BHUJ,Bhuj Railway Station,Bhuj,Gujarat,rail,major,23.2660,69.6778
+GIMB,Gandhidham BG,Gandhidham,Gujarat,rail,major,23.0691,70.1478
+JAM,Jamnagar Railway Station,Jamnagar,Gujarat,rail,major,22.4940,70.0539
+BVC,Bhavnagar Terminus,Bhavnagar,Gujarat,rail,major,21.7817,72.1411
+STA,Satna Junction,Satna,Madhya Pradesh,rail,major,24.5686,80.8277
+REWA,Rewa Railway Station,Rewa,Madhya Pradesh,rail,regional,24.5371,81.2506
+BIA,Bhilai Railway Station,Bhilai,Chhattisgarh,rail,junction,21.2026,81.4217
+BPHB,Bhilai Power House,Bhilai,Chhattisgarh,rail,major,21.2081,81.3759
+DURG,Durg Junction,Bhilai,Chhattisgarh,rail,major,21.2003,81.2918
+AWB,Aurangabad Railway Station,Chhatrapati Sambhajinagar,Maharashtra,rail,major,19.8593,75.3106
+SUR,Solapur Junction,Solapur,Maharashtra,rail,major,17.6645,75.8934
+KOP,Kolhapur CSMT,Kolhapur,Maharashtra,rail,major,16.7026,74.2377
+MAO,Madgaon Junction,Goa,Goa,rail,major,15.2679,73.9707
+ROU,Rourkela Junction,Rourkela,Odisha,rail,major,22.2284,84.8631
+SBP,Sambalpur Junction,Sambalpur,Odisha,rail,major,21.4831,83.9603
+DGR,Durgapur Railway Station,Durgapur,West Bengal,rail,major,23.4950,87.2979
+ASN,Asansol Junction,Asansol,West Bengal,rail,major,23.6914,86.9752
+AGTL,Agartala Railway Station,Agartala,Tripura,rail,major,23.7924,91.2785
+DBRG,Dibrugarh Railway Station,Dibrugarh,Assam,rail,major,27.4636,94.9353
+WL,Warangal Railway Station,Warangal,Telangana,rail,major,17.9725,79.6049
+GNT,Guntur Junction,Guntur,Andhra Pradesh,rail,major,16.3008,80.4420
+RJY,Rajahmundry Railway Station,Rajahmundry,Andhra Pradesh,rail,major,16.9842,81.7839
+UBL,Hubballi Junction,Hubballi,Karnataka,rail,major,15.3503,75.1481
+BGM,Belagavi Railway Station,Belagavi,Karnataka,rail,major,15.8492,74.5096
+SA,Salem Junction,Salem,Tamil Nadu,rail,major,11.6717,78.1134
+ED,Erode Junction,Erode,Tamil Nadu,rail,major,11.3277,77.7259
+CLT,Kozhikode Railway Station,Kozhikode,Kerala,rail,major,11.2462,75.7804
+CAN,Kannur Railway Station,Kannur,Kerala,rail,major,11.8707,75.3683
+QLN,Kollam Junction,Kollam,Kerala,rail,major,8.8866,76.5968
+IXC,Chandigarh International Airport,Chandigarh,Chandigarh,flight,airport,30.6735,76.7885
+ATQ,Sri Guru Ram Dass Jee International Airport,Amritsar,Punjab,flight,airport,31.7096,74.7973
+LUH,Sahnewal Airport,Ludhiana,Punjab,flight,airport,30.8547,75.9526
+IXJ,Jammu Airport,Jammu,Jammu and Kashmir,flight,airport,32.6891,74.8374
+SXR,Srinagar International Airport,Srinagar,Jammu and Kashmir,flight,airport,33.9871,74.7742
+DED,Jolly Grant Airport,Dehradun,Uttarakhand,flight,airport,30.1897,78.1803
+DEL,Indira Gandhi International Airport,Delhi,Delhi,flight,airport,28.5562,77.1000
+LKO,Chaudhary Charan Singh International Airport,Lucknow,Uttar Pradesh,flight,airport,26.7606,80.8893
+KNU,Kanpur Airport,Kanpur,Uttar Pradesh,flight,airport,26.4041,80.4101
+AYJ,Maharishi Valmiki International Airport,Ayodhya,Uttar Pradesh,flight,airport,26.7485,82.1503
+VNS,Lal Bahadur Shastri Airport,Varanasi,Uttar Pradesh,flight,airport,25.4524,82.8593
+GOP,Gorakhpur Airport,Gorakhpur,Uttar Pradesh,flight,airport,26.7397,83.4497
+IXD,Prayagraj Airport,Prayagraj,Uttar Pradesh,flight,airport,25.4401,81.7339
+AGR,Agra Airport,Agra,Uttar Pradesh,flight,airport,27.1558,77.9609
+JAI,Jaipur International Airport,Jaipur,Rajasthan,flight,airport,26.8242,75.8122
+JDH,Jodhpur Airport,Jodhpur,Rajasthan,flight,airport,26.2511,73.0489
+UDR,Maharana Pratap Airport,Udaipur,Rajasthan,flight,airport,24.6177,73.8961
+PAT,Jay Prakash Narayan Airport,Patna,Bihar,flight,airport,25.5913,85.0880
+GAY,Gaya Airport,Gaya,Bihar,flight,airport,24.7443,84.9512
+IXR,Birsa Munda Airport,Ranchi,Jharkhand,flight,airport,23.3143,85.3217
+CCU,Netaji Subhas Chandra Bose International Airport,Kolkata,West Bengal,flight,airport,22.6547,88.4467
+IXB,Bagdogra Airport,Siliguri,West Bengal,flight,airport,26.6812,88.3286
+GAU,Lokpriya Gopinath Bordoloi International Airport,Guwahati,Assam,flight,airport,26.1061,91.5859
+BBI,Biju Patnaik International Airport,Bhubaneswar,Odisha,flight,airport,20.2444,85.8178
+BHO,Raja Bhoj Airport,Bhopal,Madhya Pradesh,flight,airport,23.2875,77.3374
+IDR,Devi Ahilya Bai Holkar Airport,Indore,Madhya Pradesh,flight,airport,22.7218,75.8011
+GWL,Gwalior Airport,Gwalior,Madhya Pradesh,flight,airport,26.2933,78.2278
+JLR,Jabalpur Airport,Jabalpur,Madhya Pradesh,flight,airport,23.1778,80.0520
+RPR,Swami Vivekananda Airport,Raipur,Chhattisgarh,flight,airport,21.1804,81.7388
+NAG,Dr. Babasaheb Ambedkar International Airport,Nagpur,Maharashtra,flight,airport,21.0922,79.0472
+BOM,Chhatrapati Shivaji Maharaj International Airport,Mumbai,Maharashtra,flight,airport,19.0896,72.8656
+PNQ,Pune Airport,Pune,Maharashtra,flight,airport,18.5821,73.9197
+ISK,Nashik Airport,Nashik,Maharashtra,flight,airport,20.1194,73.9136
+AMD,Sardar Vallabhbhai Patel International Airport,Ahmedabad,Gujarat,flight,airport,23.0772,72.6347
+STV,Surat Airport,Surat,Gujarat,flight,airport,21.1141,72.7418
+BDQ,Vadodara Airport,Vadodara,Gujarat,flight,airport,22.3362,73.2263
+RAJ,Rajkot Airport,Rajkot,Gujarat,flight,airport,22.3092,70.7795
+HYD,Rajiv Gandhi International Airport,Hyderabad,Telangana,flight,airport,17.2403,78.4294
+VGA,Vijayawada Airport,Vijayawada,Andhra Pradesh,flight,airport,16.5304,80.7968
+VTZ,Visakhapatnam Airport,Visakhapatnam,Andhra Pradesh,flight,airport,17.7212,83.2245
+BLR,Kempegowda International Airport,Bengaluru,Karnataka,flight,airport,13.1986,77.7066
+MYQ,Mysore Airport,Mysuru,Karnataka,flight,airport,12.2300,76.6556
+IXE,Mangaluru International Airport,Mangaluru,Karnataka,flight,airport,12.9613,74.8901
+MAA,Chennai International Airport,Chennai,Tamil Nadu,flight,airport,12.9941,80.1709
+CJB,Coimbatore International Airport,Coimbatore,Tamil Nadu,flight,airport,11.0300,77.0434
+IXM,Madurai Airport,Madurai,Tamil Nadu,flight,airport,9.8345,78.0934
+COK,Cochin International Airport,Kochi,Kerala,flight,airport,10.1520,76.4019
+TRV,Thiruvananthapuram International Airport,Thiruvananthapuram,Kerala,flight,airport,8.4821,76.9201
+DBR,Darbhanga Airport,Darbhanga,Bihar,flight,airport,26.1942,85.9182
+BKB,Bikaner Airport,Bikaner,Rajasthan,flight,airport,28.0706,73.2070
+BHJ,Bhuj Airport,Bhuj,Gujarat,flight,airport,23.2878,69.6702
+JGA,Jamnagar Airport,Jamnagar,Gujarat,flight,airport,22.4655,70.0126
+BHU,Bhavnagar Airport,Bhavnagar,Gujarat,flight,airport,21.7522,72.1852
+IXU,Aurangabad Airport,Chhatrapati Sambhajinagar,Maharashtra,flight,airport,19.8627,75.3981
+GOI,Goa Dabolim International Airport,Goa,Goa,flight,airport,15.3808,73.8314
+IXA,Maharaja Bir Bikram Airport,Agartala,Tripura,flight,airport,23.8870,91.2404
+DIB,Dibrugarh Airport,Dibrugarh,Assam,flight,airport,27.4839,95.0169
+TIR,Tirupati Airport,Tirupati,Andhra Pradesh,flight,airport,13.6325,79.5433
+RJA,Rajahmundry Airport,Rajahmundry,Andhra Pradesh,flight,airport,17.1104,81.8182
+HBX,Hubballi Airport,Hubballi,Karnataka,flight,airport,15.3617,75.0849
+IXG,Belagavi Airport,Belagavi,Karnataka,flight,airport,15.8593,74.6183
+TRZ,Tiruchirappalli International Airport,Tiruchirappalli,Tamil Nadu,flight,airport,10.7654,78.7097
+CCJ,Calicut International Airport,Kozhikode,Kerala,flight,airport,11.1368,75.9553
+CNN,Kannur International Airport,Kannur,Kerala,flight,airport,11.9186,75.5472
