@@ -116,6 +116,31 @@ class AssetCatalog(context: Context) {
         error("Unreachable")
     }
 
+    fun searchLocalCities(query: String, limit: Int = 10): List<CitySearchItem> {
+        val needle = query.trim().lowercase()
+        val list = if (needle.isEmpty()) {
+            cities.sortedBy { it.name }
+        } else {
+            val exactOrPrefix = cities.filter { c ->
+                c.name.lowercase().startsWith(needle) || c.aliases.any { it.lowercase().startsWith(needle) }
+            }
+            val contains = cities.filter { c ->
+                c !in exactOrPrefix && (c.name.lowercase().contains(needle) || c.aliases.any { it.lowercase().contains(needle) })
+            }
+            exactOrPrefix + contains
+        }
+        return list.take(limit).map { c ->
+            CitySearchItem(
+                name = c.name,
+                state = c.state,
+                latitude = c.latitude,
+                longitude = c.longitude,
+                source = "city",
+                aliases = c.aliases
+            )
+        }
+    }
+
     companion object {
         private fun parseCsvRow(line: String): List<String> {
             val cols = mutableListOf<String>()
@@ -801,12 +826,93 @@ class BackendApiClient(
     companion object {
         private const val PREFS_NAME = "journey_optimizer_prefs"
         private const val KEY_LAST_CALL_MS = "last_backend_call_ms"
+        private const val KEY_CUSTOM_TOKEN = "custom_app_token"
         private const val WAKE_COOLDOWN_MS = 15L * 60L * 1000L
         private const val MAX_HTTP_500_ATTEMPTS = 3
         private val RETRY_BACKOFF_MS = longArrayOf(2000L, 4000L)
     }
 
     fun isConfigured(): Boolean = env.backendUrl.isNotEmpty()
+
+    fun getEffectiveToken(): String {
+        val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs?.getString(KEY_CUSTOM_TOKEN, "")?.trim().orEmpty()
+        return saved.ifEmpty { env.appClientToken }
+    }
+
+    fun setCustomToken(token: String) {
+        val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return
+        prefs.edit().putString(KEY_CUSTOM_TOKEN, token.trim()).apply()
+    }
+
+    private fun openAuthedGet(urlStr: String, timeoutMs: Int = 8_000): JSONObject? {
+        if (!isConfigured()) return null
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            setRequestProperty("Accept", "application/json")
+            val tok = getEffectiveToken()
+            if (tok.isNotEmpty()) setRequestProperty("X-App-Token", tok)
+        }
+        return try {
+            val code = conn.responseCode
+            if (code !in 200..299) return null
+            val body = BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).readText()
+            JSONObject(body)
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun searchCities(query: String, limit: Int = 10, remote: String = "auto"): List<CitySearchItem>? {
+        if (!isConfigured()) return null
+        val encQ = URLEncoder.encode(query.trim(), "UTF-8")
+        val obj = openAuthedGet("${env.backendUrl}/api/cities/search?q=$encQ&limit=$limit&remote=$remote") ?: return null
+        val arr = obj.optJSONArray("results") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val aliasesArr = o.optJSONArray("aliases") ?: JSONArray()
+            val aliases = (0 until aliasesArr.length()).mapNotNull { j ->
+                aliasesArr.optString(j).takeIf { it.isNotEmpty() }
+            }
+            CitySearchItem(
+                name = o.optString("name"),
+                state = o.optString("state"),
+                latitude = o.optDouble("latitude", 0.0),
+                longitude = o.optDouble("longitude", 0.0),
+                source = o.optString("source", "city"),
+                code = if (o.isNull("code")) null else o.optString("code").takeIf { it.isNotEmpty() },
+                trainCount = o.optInt("train_count", 0),
+                aliases = aliases
+            )
+        }
+    }
+
+    fun fetchNearbyHubs(
+        origin: String,
+        dest: String,
+        originRadiusKm: Double,
+        destRadiusKm: Double
+    ): NearbyHubsPreview? {
+        if (!isConfigured()) return null
+        val encO = URLEncoder.encode(origin.trim(), "UTF-8")
+        val encD = URLEncoder.encode(dest.trim(), "UTF-8")
+        val obj = openAuthedGet(
+            "${env.backendUrl}/api/hubs/nearby?origin=$encO&dest=$encD&origin_radius_km=$originRadiusKm&dest_radius_km=$destRadiusKm"
+        ) ?: return null
+        return NearbyHubsPreview(
+            origin = if (obj.isNull("origin")) null else obj.optJSONObject("origin")?.let { parseCity(it) },
+            dest = if (obj.isNull("dest")) null else obj.optJSONObject("dest")?.let { parseCity(it) },
+            corridorKm = if (obj.isNull("corridor_km")) null else obj.optDouble("corridor_km"),
+            includedOriginHubs = parseHubList(obj.optJSONArray("included_origin_hubs")),
+            excludedOriginHubs = parseHubList(obj.optJSONArray("excluded_origin_hubs")),
+            includedDestHubs = parseHubList(obj.optJSONArray("included_dest_hubs")),
+            excludedDestHubs = parseHubList(obj.optJSONArray("excluded_dest_hubs"))
+        )
+    }
 
     private fun lastCallMs(): Long {
         val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return 0L
@@ -866,8 +972,9 @@ class BackendApiClient(
                     readTimeout = 60_000
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("Accept", "application/json")
-                    if (env.appClientToken.isNotEmpty()) {
-                        setRequestProperty("X-App-Token", env.appClientToken)
+                    val tok = getEffectiveToken()
+                    if (tok.isNotEmpty()) {
+                        setRequestProperty("X-App-Token", tok)
                     }
                 }
                 conn.outputStream.use { os -> os.write(bodyBytes) }
@@ -950,6 +1057,7 @@ class BackendApiClient(
         maxRailPairs: Int,
         maxTrainsTotal: Int,
         useMock: Boolean,
+        timeWindow: TimeWindowConfig = TimeWindowConfig(),
         onRetry: ((nextAttempt: Int, totalAttempts: Int) -> Unit)? = null
     ): OptimizationResult {
         val (prefClasses, maxClasses, strictClasses) = OptimizerEngine.parseClassChoice(classChoice)
@@ -981,6 +1089,12 @@ class BackendApiClient(
                 put("max_classes_per_train", JSONObject.NULL)
             }
             put("strict_classes", strictClasses)
+            put("depart_after", timeWindow.departAfter.trim().ifEmpty { JSONObject.NULL })
+            put("depart_before", timeWindow.departBefore.trim().ifEmpty { JSONObject.NULL })
+            put("arrive_after", timeWindow.arriveAfter.trim().ifEmpty { JSONObject.NULL })
+            put("arrive_before", timeWindow.arriveBefore.trim().ifEmpty { JSONObject.NULL })
+            put("prefer_overnight", timeWindow.preferOvernight)
+            put("time_filter_strict", timeWindow.strict)
             put("max_rail_pairs", maxRailPairs)
             put("max_trains_total", maxTrainsTotal)
             put("use_mock", useMock)
@@ -1006,6 +1120,22 @@ class BackendApiClient(
         val warnings = (0 until warningsArr.length()).mapNotNull { i ->
             warningsArr.optString(i).takeIf { it.isNotEmpty() }
         }
+        val bookingObj = if (obj.isNull("booking_info")) null else obj.optJSONObject("booking_info")
+        val bookingInfo = bookingObj?.let { b ->
+            BookingWindowInfo(
+                travelDate = b.optString("travel_date"),
+                arpOpenDate = b.optString("arp_open_date"),
+                arpOpenIst = b.optString("arp_open_ist"),
+                arpIsOpen = b.optBoolean("arp_is_open", true),
+                arpDaysUntilOpen = b.optInt("arp_days_until_open", 0),
+                tatkalDate = b.optString("tatkal_date"),
+                tatkalAcOpenIst = b.optString("tatkal_ac_open_ist"),
+                tatkalNonAcOpenIst = b.optString("tatkal_non_ac_open_ist"),
+                leg2TatkalDate = if (b.isNull("leg2_tatkal_date")) null else b.optString("leg2_tatkal_date").takeIf { it.isNotEmpty() },
+                leg2TatkalAcOpenIst = if (b.isNull("leg2_tatkal_ac_open_ist")) null else b.optString("leg2_tatkal_ac_open_ist").takeIf { it.isNotEmpty() },
+                leg2TatkalNonAcOpenIst = if (b.isNull("leg2_tatkal_non_ac_open_ist")) null else b.optString("leg2_tatkal_non_ac_open_ist").takeIf { it.isNotEmpty() }
+            )
+        }
         return OptimizationResult(
             originCity = parseCity(obj.getJSONObject("origin_city")),
             destCity = parseCity(obj.getJSONObject("destination_city")),
@@ -1017,6 +1147,7 @@ class BackendApiClient(
             daysAhead = obj.optInt("days_ahead", 0),
             deferredRailChecks = obj.optInt("deferred_rail_checks", 0),
             retryAfterSeconds = obj.optInt("retry_after_seconds", 0),
+            bookingInfo = bookingInfo,
             warnings = warnings
         )
     }
@@ -1094,20 +1225,34 @@ class BackendApiClient(
         )
     }
 
-    private fun parseRouteOption(o: JSONObject): RouteOption = RouteOption(
-        originHub = parseHub(o.getJSONObject("origin_hub")),
-        destHub = parseHub(o.getJSONObject("dest_hub")),
-        firstMileLeg = parseTransfer(o.getJSONObject("first_mile_leg")),
-        transitLeg = parseTransitLeg(o.getJSONObject("transit_leg")),
-        lastMileLeg = parseTransfer(o.getJSONObject("last_mile_leg")),
-        transferHub = if (o.isNull("transfer_hub")) null else o.optJSONObject("transfer_hub")?.let { parseHub(it) },
-        connectingLeg = if (o.isNull("connecting_leg")) null else o.optJSONObject("connecting_leg")?.let { parseTransitLeg(it) },
-        transferBufferMinutes = o.optInt("transfer_buffer_minutes", 0),
-        bufferMinutes = o.optInt("buffer_minutes", 20),
-        totalCostInr = o.optDouble("total_cost_inr", 0.0),
-        totalDurationMinutes = o.optInt("total_duration_minutes", 0),
-        waitlistPenalty = o.optDouble("waitlist_penalty", 0.0),
-        score = o.optDouble("score", 0.0),
-        rank = o.optInt("rank", 0)
-    )
+    private fun parseRouteOption(o: JSONObject): RouteOption {
+        val warnArr = o.optJSONArray("delay_warnings") ?: JSONArray()
+        val delayWarnings = (0 until warnArr.length()).mapNotNull { i ->
+            warnArr.optString(i).takeIf { it.isNotEmpty() }
+        }
+        return RouteOption(
+            originHub = parseHub(o.getJSONObject("origin_hub")),
+            destHub = parseHub(o.getJSONObject("dest_hub")),
+            firstMileLeg = parseTransfer(o.getJSONObject("first_mile_leg")),
+            transitLeg = parseTransitLeg(o.getJSONObject("transit_leg")),
+            lastMileLeg = parseTransfer(o.getJSONObject("last_mile_leg")),
+            transferHub = if (o.isNull("transfer_hub")) null else o.optJSONObject("transfer_hub")?.let { parseHub(it) },
+            connectingLeg = if (o.isNull("connecting_leg")) null else o.optJSONObject("connecting_leg")?.let { parseTransitLeg(it) },
+            transferBufferMinutes = o.optInt("transfer_buffer_minutes", 0),
+            bufferMinutes = o.optInt("buffer_minutes", 20),
+            recommendedBufferMinutes = o.optInt("recommended_buffer_minutes", o.optInt("buffer_minutes", 20)),
+            leaveHomeTime = o.optString("leave_home_time", ""),
+            reachHubByTime = o.optString("reach_hub_by_time", ""),
+            finalArrivalTime = o.optString("final_arrival_time", ""),
+            timeWindowMatch = o.optBoolean("time_window_match", true),
+            timeWindowPenalty = o.optDouble("time_window_penalty", 0.0),
+            delayRiskLevel = o.optString("delay_risk_level", "low"),
+            delayWarnings = delayWarnings,
+            totalCostInr = o.optDouble("total_cost_inr", 0.0),
+            totalDurationMinutes = o.optInt("total_duration_minutes", 0),
+            waitlistPenalty = o.optDouble("waitlist_penalty", 0.0),
+            score = o.optDouble("score", 0.0),
+            rank = o.optInt("rank", 0)
+        )
+    }
 }

@@ -333,14 +333,178 @@ object OptimizerEngine {
         return chosen
     }
 
-    private fun scoreRoutes(candidates: List<RouteOption>, preference: PreferenceMode): List<RouteOption> {
+    private fun formatMinutesHhmm(totalMinutes: Int): String {
+        val wrapped = ((totalMinutes % 1440) + 1440) % 1440
+        return "%02d:%02d".format(wrapped / 60, wrapped % 60)
+    }
+
+    fun parseOptionalHhmm(raw: String?): Int? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        val parts = text.split(":", limit = 2)
+        if (parts.size != 2) return null
+        val h = parts[0].toIntOrNull() ?: return null
+        val m = parts[1].take(2).toIntOrNull() ?: return null
+        if (h !in 0..23 || m !in 0..59) return null
+        return h * 60 + m
+    }
+
+    private fun circularMinuteDistance(v: Int, target: Int): Int {
+        val diff = kotlin.math.abs(((v % 1440) + 1440) % 1440 - ((target % 1440) + 1440) % 1440)
+        return min(diff, 1440 - diff)
+    }
+
+    fun minutesOutsideWindow(valueMin: Int, startMin: Int?, endMin: Int?): Int {
+        if (startMin == null && endMin == null) return 0
+        val v = ((valueMin % 1440) + 1440) % 1440
+        if (startMin != null && endMin != null) {
+            val s = ((startMin % 1440) + 1440) % 1440
+            val e = ((endMin % 1440) + 1440) % 1440
+            if (s <= e) {
+                if (v in s..e) return 0
+            } else {
+                if (v >= s || v <= e) return 0
+            }
+            return min(circularMinuteDistance(v, s), circularMinuteDistance(v, e))
+        }
+        if (startMin != null) {
+            val s = ((startMin % 1440) + 1440) % 1440
+            return if (v >= s) 0 else min(s - v, 1440 - (s - v))
+        }
+        val e = ((endMin!! % 1440) + 1440) % 1440
+        return if (v <= e) 0 else min(v - e, 1440 - (v - e))
+    }
+
+    private fun isFogSeason(travelDate: LocalDate, oHub: Hub, dHub: Hub, midHub: Hub?): Boolean {
+        val m = travelDate.monthValue
+        val d = travelDate.dayOfMonth
+        if (!(m == 12 || m == 1 || (m == 2 && d <= 15))) return false
+        return oHub.latitude >= 24.5 || dHub.latitude >= 24.5 || (midHub != null && midHub.latitude >= 24.5)
+    }
+
+    fun computeBookingReminders(
+        travelDate: LocalDate,
+        referenceDate: LocalDate = LocalDate.now(),
+        hasNextDayLeg2: Boolean = false
+    ): BookingWindowInfo {
+        val arpDate = travelDate.minusDays(TRAIN_BOOKING_WINDOW_DAYS.toLong())
+        val daysUntil = max(0, ChronoUnit.DAYS.between(referenceDate, arpDate).toInt())
+        val tatkalDate = travelDate.minusDays(1)
+        val leg2Date = if (hasNextDayLeg2) travelDate else null
+        return BookingWindowInfo(
+            travelDate = travelDate.toString(),
+            arpOpenDate = arpDate.toString(),
+            arpOpenIst = "$arpDate 08:00 IST",
+            arpIsOpen = !referenceDate.isBefore(arpDate),
+            arpDaysUntilOpen = daysUntil,
+            tatkalDate = tatkalDate.toString(),
+            tatkalAcOpenIst = "$tatkalDate 10:00 IST",
+            tatkalNonAcOpenIst = "$tatkalDate 11:00 IST",
+            leg2TatkalDate = leg2Date?.toString(),
+            leg2TatkalAcOpenIst = leg2Date?.let { "$it 10:00 IST" },
+            leg2TatkalNonAcOpenIst = leg2Date?.let { "$it 11:00 IST" }
+        )
+    }
+
+    private fun enrichTimingAndRisk(
+        option: RouteOption,
+        travelDate: LocalDate
+    ): RouteOption {
+        val oHub = option.originHub
+        val dHub = option.destHub
+        val midHub = option.transferHub
+        val leg1 = option.transitLeg
+        val leg2 = option.connectingLeg
+        val fm = option.firstMileLeg
+        val lm = option.lastMileLeg
+
+        val depMin = parseHhmmMinutes(leg1.departureTime)
+        val reachHubMin = depMin - option.bufferMinutes
+        val leaveHomeMin = reachHubMin - fm.durationMinutes
+        val finalArrStr = leg2?.arrivalTime ?: leg1.arrivalTime
+        val finalHubArrMin = parseHhmmMinutes(finalArrStr)
+        val doorArrMin = finalHubArrMin + lm.durationMinutes
+
+        val warnings = mutableListOf<String>()
+        var riskScore = 0
+        var recBuf = option.bufferMinutes
+
+        if (leg1.mode == TransportMode.RAIL) {
+            if (oHub.tier == "major") {
+                recBuf = max(recBuf, 30)
+                warnings.add("Major junction (${oHub.code}): allow ~${recBuf}m for crowd, security & platform walk.")
+            } else if (oHub.tier == "regional") {
+                warnings.add("Regional halt (${oHub.code}): short 1–2 min stop—reach the platform early.")
+            }
+            val fog = isFogSeason(travelDate, oHub, dHub, midHub)
+            if (fog) {
+                recBuf = max(recBuf, 35)
+                riskScore += 1
+                warnings.add("Winter fog season (Dec–Feb): North-India rail delays of 1–4 hrs are common; check NTES live status.")
+            }
+            val longestLeg = max(leg1.durationMinutes, leg2?.durationMinutes ?: 0)
+            if (longestLeg >= 720) {
+                riskScore += 1
+                warnings.add("Long-haul rail leg (${longestLeg / 60}h+): higher chance of cumulative delay.")
+            }
+            if (midHub != null && leg2 != null) {
+                val minSafe = if (fog) 180 else 120
+                if (option.transferBufferMinutes < 120) {
+                    riskScore += 2
+                    warnings.add("Tight connection at ${midHub.code} (${option.transferBufferMinutes}m layover).")
+                } else if (option.transferBufferMinutes < minSafe) {
+                    riskScore += 1
+                    warnings.add("Moderate transfer buffer at ${midHub.code} (${option.transferBufferMinutes}m).")
+                }
+            }
+        } else if (leg1.durationMinutes >= 180) {
+            warnings.add("Multi-segment/long flight: keep extra margin for boarding & baggage claim.")
+        }
+
+        val arrHour = ((finalHubArrMin % 1440) + 1440) % 1440 / 60
+        if (arrHour in 0..4 && lm.roadDistanceKm >= 3.0) {
+            riskScore += 1
+            warnings.add("Late-night arrival ($finalArrStr): plan a cab/auto for ${lm.roadDistanceKm.toInt()} km (buses limited).")
+        }
+        val depHour = ((depMin % 1440) + 1440) % 1440 / 60
+        if (depHour in 0..4 && fm.roadDistanceKm >= 5.0) {
+            warnings.add("Early/overnight departure (${leg1.departureTime}): arrange cab/auto for ${fm.roadDistanceKm.toInt()} km first-mile.")
+        }
+
+        val riskLevel = when {
+            riskScore >= 3 -> "high"
+            riskScore >= 1 -> "moderate"
+            else -> "low"
+        }
+
+        return option.copy(
+            recommendedBufferMinutes = recBuf,
+            leaveHomeTime = formatMinutesHhmm(leaveHomeMin),
+            reachHubByTime = formatMinutesHhmm(reachHubMin),
+            finalArrivalTime = formatMinutesHhmm(doorArrMin),
+            delayRiskLevel = riskLevel,
+            delayWarnings = warnings
+        )
+    }
+
+    private fun scoreRoutes(
+        candidates: List<RouteOption>,
+        preference: PreferenceMode,
+        timeWindow: TimeWindowConfig = TimeWindowConfig()
+    ): List<RouteOption> {
         if (candidates.isEmpty()) return emptyList()
         val (wCost, wTime, wWl) = when (preference) {
-            PreferenceMode.BALANCED -> Triple(0.40, 0.35, 0.25)
-            PreferenceMode.CHEAPEST -> Triple(0.70, 0.15, 0.15)
+            PreferenceMode.BALANCED -> Triple(0.35, 0.35, 0.30)
+            PreferenceMode.CHEAPEST -> Triple(0.60, 0.15, 0.25)
             PreferenceMode.FASTEST -> Triple(0.15, 0.65, 0.20)
             PreferenceMode.RELIABLE -> Triple(0.25, 0.20, 0.55)
         }
+        val depAfterMin = parseOptionalHhmm(timeWindow.departAfter)
+        val depBeforeMin = parseOptionalHhmm(timeWindow.departBefore)
+        val arrAfterMin = parseOptionalHhmm(timeWindow.arriveAfter)
+        val arrBeforeMin = parseOptionalHhmm(timeWindow.arriveBefore)
+        val hasWindow = depAfterMin != null || depBeforeMin != null || arrAfterMin != null || arrBeforeMin != null
+
         val minCost = candidates.minOf { it.totalCostInr }
         val maxCost = candidates.maxOf { it.totalCostInr }
         val minTime = candidates.minOf { it.totalDurationMinutes.toDouble() }
@@ -348,13 +512,40 @@ object OptimizerEngine {
         fun norm(v: Double, lo: Double, hi: Double) = if (hi <= lo) 0.0 else (v - lo) / (hi - lo)
 
         val scored = candidates.map { r ->
-            val composite = wCost * norm(r.totalCostInr, minCost, maxCost) +
-                wTime * norm(r.totalDurationMinutes.toDouble(), minTime, maxTime) +
-                wWl * r.waitlistPenalty
-            r.copy(score = (composite * 10_000.0).roundToInt() / 10_000.0)
+            val depM = parseHhmmMinutes(r.transitLeg.departureTime)
+            val arrM = parseHhmmMinutes(r.connectingLeg?.arrivalTime ?: r.transitLeg.arrivalTime)
+            val totalOut = minutesOutsideWindow(depM, depAfterMin, depBeforeMin) +
+                minutesOutsideWindow(arrM, arrAfterMin, arrBeforeMin)
+            val winMatch = totalOut == 0
+            val winPenalty = if (hasWindow && totalOut > 0) min(1.2, totalOut / 180.0) else 0.0
+            val overnightBonus = if (timeWindow.preferOvernight) {
+                val dh = depM / 60
+                val ah = arrM / 60
+                when {
+                    dh in 20..23 && ah in 5..10 -> -0.18
+                    dh in 19..23 || ah in 5..10 -> -0.06
+                    else -> 0.0
+                }
+            } else {
+                0.0
+            }
+            val composite = max(
+                0.0,
+                wCost * norm(r.totalCostInr, minCost, maxCost) +
+                    wTime * norm(r.totalDurationMinutes.toDouble(), minTime, maxTime) +
+                    wWl * r.waitlistPenalty +
+                    winPenalty +
+                    overnightBonus
+            )
+            r.copy(
+                score = (composite * 10_000.0).roundToInt() / 10_000.0,
+                timeWindowMatch = winMatch,
+                timeWindowPenalty = (winPenalty * 10_000.0).roundToInt() / 10_000.0
+            )
         }.sortedWith(
             compareBy(
                 { if (it.transferHub == null) 0 else 1 },
+                { if (it.timeWindowMatch) 0 else 1 },
                 { it.score },
                 { it.totalCostInr },
                 { it.totalDurationMinutes }
@@ -379,7 +570,8 @@ object OptimizerEngine {
         maxBudgetInr: Double?,
         useMock: Boolean,
         maxRailPairs: Int,
-        maxTrainsTotal: Int = DEFAULT_MAX_TRAINS_TOTAL
+        maxTrainsTotal: Int = DEFAULT_MAX_TRAINS_TOTAL,
+        timeWindow: TimeWindowConfig = TimeWindowConfig()
     ): OptimizationResult {
         val today = LocalDate.now()
         val daysAhead = ChronoUnit.DAYS.between(today, travelDate).toInt()
@@ -789,10 +981,30 @@ object OptimizerEngine {
             warnings.add("Hidden $filteredUnviable option(s) (REGRET or GNWL>40 / RLWL≥20 / PQWL≥15 / TQWL≥10).")
         }
 
+        val enrichedCandidates = candidates.map { enrichTimingAndRisk(it, travelDate) }
+        var ranked = scoreRoutes(enrichedCandidates, preference, timeWindow)
+        val hasWindow = timeWindow.departAfter.isNotBlank() || timeWindow.departBefore.isNotBlank() ||
+            timeWindow.arriveAfter.isNotBlank() || timeWindow.arriveBefore.isNotBlank()
+        if (hasWindow) {
+            val matching = ranked.filter { it.timeWindowMatch }
+            if (timeWindow.strict) {
+                val dropped = ranked.size - matching.size
+                ranked = matching.mapIndexed { idx, r -> r.copy(rank = idx + 1) }
+                if (dropped > 0) warnings.add("Strict time window hid $dropped off-window route(s).")
+            } else if (matching.isEmpty() && ranked.isNotEmpty()) {
+                warnings.add("No routes matched your time window strictly; showing closest alternatives ranked by window fit.")
+            }
+        }
+        val hasNextDayLeg2 = ranked.any { r ->
+            r.transferHub != null && r.connectingLeg != null &&
+                leg1ArrivalDateTime(travelDate, r.transitLeg.departureTime, r.transitLeg.durationMinutes).toLocalDate() > travelDate
+        }
+        val bookingInfo = computeBookingReminders(travelDate, today, hasNextDayLeg2)
+
         return OptimizationResult(
             originCity = originLoc,
             destCity = destLoc,
-            routes = scoreRoutes(candidates, preference),
+            routes = ranked,
             includedOriginHubs = incOrigin,
             excludedOriginHubs = excOrigin,
             includedDestHubs = incDest,
@@ -800,6 +1012,7 @@ object OptimizerEngine {
             daysAhead = daysAhead,
             deferredRailChecks = deferredChecks,
             retryAfterSeconds = retryAfterSec,
+            bookingInfo = bookingInfo,
             warnings = warnings
         )
     }
