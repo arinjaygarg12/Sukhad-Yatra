@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 
 data class UpdateInfo(
@@ -40,10 +41,21 @@ object AppUpdater {
         return false
     }
 
+    private val REPO_RE = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+    private const val MAX_RESPONSE_BYTES = 512_000
+
+    fun isSafeHttpsUrl(url: String): Boolean {
+        val target = url.trim()
+        return runCatching {
+            val uri = URI(target)
+            uri.scheme?.equals("https", ignoreCase = true) == true && !uri.host.isNullOrBlank()
+        }.getOrDefault(false)
+    }
+
     /** Check GitHub Releases API for a newer APK asset. Returns null if up-to-date or unreachable. */
     fun checkForUpdate(context: Context, githubRepo: String): UpdateInfo? {
         val repo = githubRepo.trim().trim('/')
-        if (repo.isEmpty() || '/' !in repo) return null
+        if (repo.isEmpty() || !REPO_RE.matches(repo)) return null
 
         val conn = (URL("https://api.github.com/repos/$repo/releases/latest").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -54,23 +66,37 @@ object AppUpdater {
         }
         return try {
             if (conn.responseCode !in 200..299) return null
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val bytes = conn.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(4096)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > MAX_RESPONSE_BYTES) return null
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+            val body = String(bytes, Charsets.UTF_8)
             val json = JSONObject(body)
             val tag = json.optString("tag_name").trim()
             if (tag.isEmpty()) return null
             val current = currentVersionName(context)
             if (!isNewerVersion(tag, current)) return null
 
-            val releaseUrl = json.optString("html_url").trim()
+            val releaseUrl = json.optString("html_url").trim().takeIf { isSafeHttpsUrl(it) }.orEmpty()
             val assets = json.optJSONArray("assets")
             var apkUrl = ""
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
                     val name = asset.optString("name")
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkUrl = asset.optString("browser_download_url")
-                        if (apkUrl.isNotEmpty()) break
+                    val dlUrl = asset.optString("browser_download_url").trim()
+                    if (name.endsWith(".apk", ignoreCase = true) && isSafeHttpsUrl(dlUrl)) {
+                        apkUrl = dlUrl
+                        break
                     }
                 }
             }
@@ -89,10 +115,10 @@ object AppUpdater {
         }
     }
 
-    /** Open the APK download or GitHub Release page in the system browser (no install permission needed). */
+    /** Open the APK download or GitHub Release page in the system browser (HTTPS only). */
     fun openInBrowser(context: Context, url: String) {
         val target = url.trim()
-        if (target.isEmpty()) return
+        if (!isSafeHttpsUrl(target)) return
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

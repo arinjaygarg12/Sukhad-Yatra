@@ -241,6 +241,7 @@ def test_server_new_endpoints_and_static_web_serving(monkeypatch: pytest.MonkeyP
     import server
 
     monkeypatch.delenv("APP_CLIENT_TOKEN", raising=False)
+    monkeypatch.setenv("CAPTCHA_ENABLED", "false")
     server._reset_rate_limiter()
     client = TestClient(server.app)
 
@@ -365,6 +366,7 @@ def test_api_optimize_accepts_time_window_and_returns_reminders(
     import server
 
     monkeypatch.delenv("APP_CLIENT_TOKEN", raising=False)
+    monkeypatch.setenv("CAPTCHA_ENABLED", "false")
     server._reset_rate_limiter()
     client = TestClient(server.app)
 

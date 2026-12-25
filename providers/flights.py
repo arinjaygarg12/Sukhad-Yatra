@@ -11,7 +11,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from config import FLIGHT_BOOKING_WINDOW_DAYS, haversine_km
+from config import FLIGHT_BOOKING_WINDOW_DAYS, haversine_km, is_safe_http_url
 from models import AvailabilityStatus, Hub, TransitLeg
 from providers.cache import DiskResponseCache
 
@@ -246,6 +246,8 @@ class IgnavFlightProvider:
         dest_code: str,
         travel_date: date,
     ) -> dict[str, Any]:
+        if not is_safe_http_url(self.base_url):
+            raise RuntimeError(f"Unsafe IGNAV_BASE_URL scheme: {self.base_url!r}")
         url = f"{self.base_url}/fares/one-way"
         headers = {
             "X-Api-Key": self.api_key,

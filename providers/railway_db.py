@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import difflib
 import math
 import re
 import sqlite3
@@ -10,7 +12,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from config import RAILWAYS_DB_PATH, haversine_km
+from config import CITIES_CSV_PATH, HUBS_CSV_PATH, RAILWAYS_DB_PATH, haversine_km
 from models import CitySearchResult, Hub
 
 _STATE_NORMALIZATION: dict[str, str] = {
@@ -20,9 +22,74 @@ _STATE_NORMALIZATION: dict[str, str] = {
     "Uttaranchal": "Uttarakhand",
 }
 _EXCLUDED_STATES = {"Bangladesh", "Pakistan", "Nepal", "Bhutan"}
-_PRESERVE_UPPER = {"JN", "BG", "MG", "NG", "CSMT", "NDLS", "LTT", "DD", "PT", "AC", "I", "II"}
+_PRESERVE_UPPER = {
+    "JN", "BG", "MG", "NG", "CSMT", "CSTM", "NDLS", "LTT", "MMCT", "BCT", "DD", "PT",
+    "AC", "I", "II", "III", "NR", "NE", "SR", "WR", "CR", "ER", "KSR", "SMVB", "VT",
+    "PH", "PF", "RD", "STN", "BDTS", "NZM", "ANVT", "DLI", "RKMP", "VGLJ", "SVDK",
+}
 _SMALL_WORDS = {"OF", "AND", "AT", "IN"}
 _WORD_RE = re.compile(r"([A-Za-z]+)")
+_PUNCT_RE = re.compile(r"[^a-z0-9]+")
+
+# Legacy names & common search aliases for major Indian Railways stations
+EXTRA_STATION_ALIASES: dict[str, tuple[str, ...]] = {
+    "RPAR": ("Ropar",),
+    "NDLS": ("Delhi", "New Delhi"),
+    "DLI": ("Old Delhi", "Delhi Jn"),
+    "NZM": ("Nizamuddin", "Delhi"),
+    "ANVT": ("Anand Vihar", "Delhi"),
+    "CSMT": ("Bombay", "Mumbai", "CSTM", "VT"),
+    "MMCT": ("Bombay Central", "BCT", "Mumbai"),
+    "LTT": ("Kurla", "Lokmanya Tilak", "Mumbai"),
+    "DR": ("Dadar", "Mumbai"),
+    "HWH": ("Calcutta", "Kolkata", "Howrah"),
+    "SDAH": ("Calcutta", "Kolkata", "Sealdah"),
+    "KOAA": ("Calcutta", "Chitpur"),
+    "MAS": ("Madras", "Chennai Central", "Puratchi Thalaivar"),
+    "MS": ("Madras", "Chennai Egmore"),
+    "SBC": ("Bangalore", "KSR Bengaluru", "Bengaluru City"),
+    "YPR": ("Bangalore", "Yeshwanthpur"),
+    "SMVB": ("Bangalore", "Sir M Visvesvaraya"),
+    "TVC": ("Trivandrum", "Thiruvananthapuram"),
+    "PRYJ": ("Allahabad", "ALD"),
+    "DDU": ("Mughalsarai", "MGS", "Deen Dayal Upadhyaya"),
+    "BSB": ("Banaras", "Benaras", "Kashi"),
+    "LKO": ("Charbagh", "Lucknow NR"),
+    "LJN": ("Lucknow Junction", "Lucknow NE"),
+    "CNB": ("Kanpur", "Cawnpore"),
+    "GGN": ("Gurgaon",),
+    "HYB": ("Hyderabad", "Deccan"),
+    "SC": ("Hyderabad", "Secunderabad"),
+    "VGLJ": ("Jhansi", "JHS", "Virangana Lakshmibai"),
+    "RKMP": ("Habibganj", "HBJ", "Rani Kamalapati"),
+    "ERS": ("Cochin", "Kochi", "Ernakulam"),
+    "CAPE": ("Cape Comorin", "Kanyakumari"),
+    "PUNE": ("Poona",),
+    "VSKP": ("Vizag", "Waltair"),
+    "MAQ": ("Mangalore",),
+    "MYS": ("Mysore",),
+    "CBE": ("Coimbatore",),
+    "MDU": ("Madurai",),
+    "BZA": ("Bezwada",),
+    "ADI": ("Amdavad",),
+    "ST": ("Surat",),
+    "BRC": ("Baroda",),
+    "PNBE": ("Patna",),
+    "GKP": ("Gorakhpur",),
+    "GHY": ("Gauhati",),
+    "CDG": ("Mohali", "Panchkula"),
+    "UMB": ("Ambala",),
+    "SIR": ("Fatehgarh Sahib",),
+    "PGT": ("Palghat",),
+    "CLT": ("Calicut",),
+    "TRV": ("Trivandrum",),
+    "SVDK": ("Vaishno Devi", "Katra"),
+}
+
+
+def normalize_search_text(text: str) -> str:
+    """Normalize punctuation/whitespace and lowercase for station search matching."""
+    return " ".join(_PUNCT_RE.sub(" ", str(text or "").lower()).split())
 
 # Module-level caches keyed by resolved DB path string for cross-request speed
 _CACHE_LOCK = threading.Lock()
@@ -138,7 +205,8 @@ class LocalRailwayCatalog:
         existing = conns.get(self._db_key)
         if existing is not None:
             return existing
-        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=15.0)
+        db_uri = f"{self.db_path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(db_uri, uri=True, timeout=15.0)
         try:
             conn.execute("PRAGMA mmap_size=67108864")
             conn.execute("PRAGMA cache_size=-16000")
@@ -170,6 +238,38 @@ class LocalRailwayCatalog:
             _STATION_COORDS_CACHE.setdefault(self._db_key, {})[code] = coords
         return coords
 
+    def _load_enrichment_maps(
+        self,
+    ) -> tuple[dict[str, tuple[str, str]], list[tuple[str, str, float, float, list[str]]]]:
+        """Load curated hub/city metadata to backfill missing station states & aliases."""
+        hub_meta: dict[str, tuple[str, str]] = {}
+        cities: list[tuple[str, str, float, float, list[str]]] = []
+        if HUBS_CSV_PATH.is_file():
+            with HUBS_CSV_PATH.open("r", encoding="utf-8", newline="") as handle:
+                for row in csv.DictReader(handle):
+                    if row.get("mode", "").strip().lower() != "rail":
+                        continue
+                    code = row.get("code", "").strip().upper()
+                    if code:
+                        hub_meta[code] = (
+                            row.get("city", "").strip(),
+                            row.get("state", "").strip(),
+                        )
+        if CITIES_CSV_PATH.is_file():
+            with CITIES_CSV_PATH.open("r", encoding="utf-8", newline="") as handle:
+                for row in csv.DictReader(handle):
+                    name = row.get("city", "").strip()
+                    state = row.get("state", "").strip()
+                    try:
+                        lat_c = float(row["latitude"])
+                        lon_c = float(row["longitude"])
+                    except (KeyError, ValueError):
+                        continue
+                    aliases = [a.strip() for a in row.get("aliases", "").split("|") if a.strip()]
+                    if name:
+                        cities.append((name, state, lat_c, lon_c, aliases))
+        return hub_meta, cities
+
     def load_station_directory(self, min_trains: int = 1) -> list[CitySearchResult]:
         """Load and cache all coordinate-verified Indian passenger stations ordered by traffic."""
         if not self.is_available():
@@ -177,6 +277,8 @@ class LocalRailwayCatalog:
         with _CACHE_LOCK:
             cached = _STATION_DIR_CACHE.get(self._db_key)
         if cached is None:
+            hub_meta, cities = self._load_enrichment_maps()
+            city_aliases = {n.lower(): (st, al) for n, st, _la, _lo, al in cities}
             sql = """
                 SELECT
                     s.code,
@@ -202,9 +304,41 @@ class LocalRailwayCatalog:
                 state = _STATE_NORMALIZATION.get(state, state)
                 code_s = str(code).strip().upper()
                 name_s = _format_station_name(str(raw_name or code_s))
-                if not name_s or name_s.upper() == code_s and int(train_count) < 5:
+                if not name_s or (name_s.upper() == code_s and int(train_count) < 5):
                     continue
                 lat_f, lon_f = float(lat), float(lon)
+                aliases: list[str] = []
+                seen_al: set[str] = {name_s.lower(), code_s.lower()}
+
+                def _add_al(val: str) -> None:
+                    v = val.strip()
+                    if v and v.lower() not in seen_al:
+                        seen_al.add(v.lower())
+                        aliases.append(v)
+
+                if code_s in hub_meta:
+                    h_city, h_state = hub_meta[code_s]
+                    if not state and h_state:
+                        state = _STATE_NORMALIZATION.get(h_state, h_state)
+                    if h_city:
+                        _add_al(h_city)
+                        if h_city.lower() in city_aliases:
+                            c_state, c_als = city_aliases[h_city.lower()]
+                            if not state and c_state:
+                                state = c_state
+                            for al in c_als:
+                                _add_al(al)
+
+                for al in EXTRA_STATION_ALIASES.get(code_s, ()):
+                    _add_al(al)
+
+                if not state:
+                    for _cn, c_st, c_la, c_lo, _cal in cities:
+                        if abs(lat_f - c_la) <= 0.14 and abs(lon_f - c_lo) <= 0.14:
+                            if haversine_km((lat_f, lon_f), (c_la, c_lo)) <= 15.0:
+                                state = c_st
+                                break
+
                 coord_cache[code_s] = (lat_f, lon_f)
                 directory.append(
                     CitySearchResult(
@@ -215,6 +349,7 @@ class LocalRailwayCatalog:
                         source="station",
                         code=code_s,
                         train_count=int(train_count),
+                        aliases=aliases,
                     )
                 )
             with _CACHE_LOCK:
@@ -235,6 +370,124 @@ class LocalRailwayCatalog:
             if st.code == needle:
                 return st
         return None
+
+    def find_station_hub(self, code: str) -> Hub | None:
+        """Build a Hub object for any exact station code in railways.db."""
+        st = self.get_station_by_code(code)
+        if st is None:
+            return None
+        tier = "major" if st.train_count >= 60 else ("junction" if st.train_count >= 18 else "regional")
+        clean_city = (
+            re.sub(
+                r"\s+(Jn|Junction|Cantt|Central|Terminus|Town|City|Road|Halt)$",
+                "",
+                st.name,
+                flags=re.I,
+            ).strip()
+            or st.name
+        )
+        return Hub(
+            code=st.code or "",
+            name=st.name,
+            city=clean_city,
+            state=st.state,
+            mode="rail",
+            tier=tier,
+            latitude=st.latitude,
+            longitude=st.longitude,
+        )
+
+    def search_stations(self, query: str, limit: int = 12) -> list[CitySearchResult]:
+        """Search stations directly from railways.db (exact code, prefix, multi-token, alias, fuzzy)."""
+        if not self.is_available():
+            return []
+        cap = max(1, min(40, int(limit)))
+        stations = self.load_station_directory(min_trains=1)
+        needle = normalize_search_text(query)
+        if not needle:
+            return stations[:cap]
+
+        tokens = needle.split()
+        scored: list[tuple[tuple[int, int, int, str], CitySearchResult]] = []
+        fuzzy_candidates: list[CitySearchResult] = []
+
+        for st in stations:
+            n_norm = normalize_search_text(st.name)
+            c_norm = (st.code or "").lower()
+            s_norm = normalize_search_text(st.state)
+            al_norms = [normalize_search_text(a) for a in st.aliases]
+            all_names = [n_norm, *al_norms]
+            haystack_words = set(f"{n_norm} {' '.join(al_norms)} {c_norm} {s_norm}".split())
+
+            rank: int | None = None
+            if needle == c_norm:
+                rank = 0
+            elif needle == n_norm or needle in al_norms:
+                rank = 0
+            elif n_norm.startswith(needle) or any(a.startswith(needle) for a in al_norms):
+                rank = 1
+            elif c_norm.startswith(needle):
+                rank = 2
+            elif len(tokens) > 1 and all(
+                any(w.startswith(tok) for w in haystack_words) for tok in tokens
+            ):
+                rank = 3
+            elif any(f" {needle}" in nm for nm in all_names):
+                rank = 3
+            elif any(needle in nm for nm in all_names) or (
+                len(needle) >= 3 and needle in s_norm
+            ):
+                rank = 4
+
+            if rank is not None:
+                # Within exact/prefix buckets prefer busier junctions first
+                tie_len = 0 if rank == 0 and needle == c_norm else len(st.name)
+                scored.append(((rank, -st.train_count, tie_len, n_norm), st))
+            elif len(needle) >= 3 and st.train_count >= 3:
+                fuzzy_candidates.append(st)
+
+        scored.sort(key=lambda item: item[0])
+        results = [item[1] for item in scored[:cap]]
+
+        # Typo-tolerant fallback only when direct matches are sparse
+        if len(results) < min(5, cap) and len(needle) >= 3 and fuzzy_candidates:
+            seen_codes = {r.code for r in results if r.code}
+            fuzzy_hits: list[tuple[tuple[float, int], CitySearchResult]] = []
+            first_ch = needle[0]
+            for st in fuzzy_candidates:
+                if st.code in seen_codes:
+                    continue
+                n_norm = normalize_search_text(st.name)
+                al_norms = [normalize_search_text(a) for a in st.aliases]
+                check_pool = [n_norm, *al_norms]
+                if not any(
+                    abs(len(cand.split()[0]) - len(tokens[0])) <= 2
+                    and (cand.startswith(first_ch) or needle[:2] in cand)
+                    for cand in check_pool
+                    if cand
+                ):
+                    continue
+                best_ratio = 0.0
+                for cand in check_pool:
+                    if not cand:
+                        continue
+                    ratio = difflib.SequenceMatcher(None, needle, cand).ratio()
+                    if ratio > best_ratio:
+                        best_ratio = ratio
+                    head = cand.split()[0]
+                    if head and len(tokens) == 1:
+                        hr = difflib.SequenceMatcher(None, needle, head).ratio()
+                        if hr > best_ratio:
+                            best_ratio = hr
+                if best_ratio >= 0.72:
+                    fuzzy_hits.append(((-round(best_ratio, 3), -st.train_count), st))
+            fuzzy_hits.sort(key=lambda item: item[0])
+            for _, st in fuzzy_hits:
+                results.append(st)
+                if len(results) >= cap:
+                    break
+
+        return results[:cap]
 
     def find_nearby_stations(
         self,

@@ -13,6 +13,10 @@ services:
         value: "false"
       - key: DISABLE_REMOTE_GEOCODING
         value: "false"
+      - key: CAPTCHA_ENABLED
+        value: "true"
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"
       - key: IRCTC_DEV_API_KEY
         sync: false
       - key: IGNAV_API_KEY

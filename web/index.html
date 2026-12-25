@@ -11,16 +11,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=5" />
-  <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem("sy_theme");
-        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-        document.documentElement.setAttribute("data-theme", saved || (prefersDark ? "dark" : "light"));
-      } catch (e) {}
-    })();
-  </script>
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <script src="/static/theme-init.js?v=7"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -73,8 +65,9 @@
               <span class="dot-origin"></span> From
             </label>
             <div class="input-wrap">
-              <input id="originInput" type="text" placeholder="Any city, town, or station…" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="originMenu" required />
+              <input id="originInput" type="text" placeholder="Station name or code (e.g. RPAR, CNB, NDLS)…" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="originMenu" required />
               <span class="input-code-badge hidden" id="originCodeBadge"></span>
+              <button type="button" class="clear-input-btn hidden" id="originClear" aria-label="Clear origin station" title="Clear">×</button>
             </div>
             <div class="combo-menu hidden" id="originMenu" role="listbox"></div>
           </div>
@@ -90,8 +83,9 @@
               <span class="dot-dest"></span> To
             </label>
             <div class="input-wrap">
-              <input id="destInput" type="text" placeholder="Any city, town, or station…" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="destMenu" required />
+              <input id="destInput" type="text" placeholder="Station name or code (e.g. LKO, HWH, CSMT)…" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="destMenu" required />
               <span class="input-code-badge hidden" id="destCodeBadge"></span>
+              <button type="button" class="clear-input-btn hidden" id="destClear" aria-label="Clear destination station" title="Clear">×</button>
             </div>
             <div class="combo-menu hidden" id="destMenu" role="listbox"></div>
           </div>
@@ -145,6 +139,7 @@
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
               Filters <span class="filter-count hidden" id="filterCount">0</span>
             </button>
+            <span class="captcha-pass-pill hidden" id="captchaPassBadge" title="Verified CAPTCHA session pass">✓ Verified</span>
           </div>
         </div>
 
@@ -388,8 +383,19 @@
 
         <div class="setting-row">
           <div>
+            <strong>Railway Stations Only (Main DB)</strong>
+            <p class="muted-sm">Restrict autocomplete strictly to the main railways.db station directory.</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="settingStationsOnly" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div>
             <strong>Live City Geocoding (OpenStreetMap)</strong>
-            <p class="muted-sm">Fetch towns, hill stations, and districts outside the 8,100+ railway stations index.</p>
+            <p class="muted-sm">Fetch towns, hill stations, and districts outside the main railway stations database.</p>
           </div>
           <label class="switch">
             <input type="checkbox" id="settingRemoteGeo" checked />
@@ -439,8 +445,38 @@
     </div>
   </div>
 
+  <!-- CAPTCHA Verification Modal -->
+  <div class="modal-backdrop hidden" id="captchaModal" role="dialog" aria-modal="true" aria-labelledby="captchaTitle">
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h2 id="captchaTitle">Security Verification</h2>
+        <button type="button" class="icon-btn" data-close-modal="captchaModal" aria-label="Close">✕</button>
+      </div>
+      <form id="captchaForm" class="modal-body" autocomplete="off">
+        <p class="muted-sm">Enter the characters shown below to run route searches. One verification covers multiple searches.</p>
+        <div class="captcha-img-row">
+          <div class="captcha-frame">
+            <img id="captchaImg" alt="CAPTCHA security challenge" width="192" height="60" />
+            <div class="captcha-loading hidden" id="captchaLoading">Loading…</div>
+          </div>
+          <button type="button" class="btn-secondary captcha-refresh" id="btnCaptchaRefresh" title="Load a new CAPTCHA image" aria-label="Refresh CAPTCHA">↻</button>
+        </div>
+        <div class="captcha-meta-row">
+          <span class="muted-sm" id="captchaTimer">Expires in 5:00</span>
+          <span class="muted-sm">Case-insensitive</span>
+        </div>
+        <input id="captchaInput" type="text" class="text-input captcha-input" placeholder="Enter 6 characters" maxlength="8" spellcheck="false" autocapitalize="characters" aria-label="CAPTCHA code" required />
+        <div class="captcha-error hidden" id="captchaError" role="alert"></div>
+        <div class="captcha-actions">
+          <button type="button" class="btn-secondary" data-close-modal="captchaModal">Cancel</button>
+          <button type="submit" class="btn-primary" id="btnCaptchaVerify">Verify &amp; Search</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div class="toast-host" id="toastHost" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=6"></script>
+  <script type="module" src="/static/app.js?v=7"></script>
 </body>
 </html>

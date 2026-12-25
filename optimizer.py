@@ -132,8 +132,10 @@ def _pair_priority_score(
     inter_hub_km: float,
     preference: PreferenceMode,
     catalog_count: int | None = None,
+    preferred_origin_code: str | None = None,
+    preferred_dest_code: str | None = None,
 ) -> float:
-    """Estimate corridor quality from geometry, hub tier, and optional DB connectivity."""
+    """Estimate corridor quality from geometry, hub tier, selected station, and DB connectivity."""
     o_dist = o_hub.distance_from_origin_km or 0.0
     d_dist = d_hub.distance_from_destination_km or 0.0
     d_penalty = d_dist if d_dist <= 15.0 else d_dist * 1.8
@@ -154,6 +156,10 @@ def _pair_priority_score(
 
     local_weight = 1.45 if preference == "fastest" else 1.0
     score = local_overhead * local_weight + detour_km * 1.2 + o_tier + d_tier
+    if preferred_origin_code and o_hub.code == preferred_origin_code:
+        score -= 35.0
+    if preferred_dest_code and d_hub.code == preferred_dest_code:
+        score -= 35.0
     if catalog_count is not None:
         if catalog_count > 0:
             score -= min(24.0, catalog_count * 2.0)
@@ -214,10 +220,20 @@ def select_candidate_hub_pairs(
     preference: PreferenceMode = "balanced",
     max_rail_pairs: int = MAX_RAIL_PAIRS,
     max_flight_pairs: int = MAX_FLIGHT_PAIRS,
+    preferred_origin_code: str | None = None,
+    preferred_dest_code: str | None = None,
 ) -> list[tuple[Hub, Hub]]:
     """Build query-driven, ranked (origin_hub, dest_hub) pairs without cartesian bloat."""
     capped_origins = _cap_hubs_per_mode(origin_hubs, "origin", max_hubs_per_mode)
     capped_dests = _cap_hubs_per_mode(dest_hubs, "destination", max_hubs_per_mode)
+    if preferred_origin_code and not any(h.code == preferred_origin_code for h in capped_origins):
+        match = next((h for h in origin_hubs if h.code == preferred_origin_code), None)
+        if match is not None:
+            capped_origins = [match, *capped_origins]
+    if preferred_dest_code and not any(h.code == preferred_dest_code for h in capped_dests):
+        match = next((h for h in dest_hubs if h.code == preferred_dest_code), None)
+        if match is not None:
+            capped_dests = [match, *capped_dests]
     direct_km = haversine_km(origin_coords, dest_coords)
 
     rail_scored: list[tuple[float, Hub, Hub]] = []
@@ -269,6 +285,8 @@ def select_candidate_hub_pairs(
                 inter_hub_km,
                 preference,
                 catalog_count=cat_count,
+                preferred_origin_code=preferred_origin_code,
+                preferred_dest_code=preferred_dest_code,
             )
             if o_hub.mode == "rail":
                 rail_scored.append((rank_score, o_hub, d_hub))
@@ -1210,6 +1228,8 @@ def optimize_routes(
     arrive_before: str | None = None,
     time_filter_strict: bool = False,
     prefer_overnight: bool = False,
+    origin_station_code: str | None = None,
+    dest_station_code: str | None = None,
     hub_provider: HubProvider | None = None,
     taxi_provider: TaxiProvider | None = None,
     train_provider: TrainProvider | None = None,
@@ -1238,17 +1258,37 @@ def optimize_routes(
         )
 
     hubs_dir = hub_provider or get_hub_provider()
-    origin_loc = hubs_dir.resolve_city(origin_city)
-    dest_loc = hubs_dir.resolve_city(destination_city)
+    resolve_params = inspect.signature(hubs_dir.resolve_city).parameters
+    if "station_code" in resolve_params:
+        origin_loc = hubs_dir.resolve_city(origin_city, station_code=origin_station_code)  # type: ignore[call-arg]
+        dest_loc = hubs_dir.resolve_city(destination_city, station_code=dest_station_code)  # type: ignore[call-arg]
+    else:
+        origin_loc = hubs_dir.resolve_city(origin_city)
+        dest_loc = hubs_dir.resolve_city(destination_city)
+
+    # Identify exact selected station codes when picked from railways.db
+    pref_origin_code = (origin_station_code or "").strip().upper() or (
+        origin_loc.aliases[0].upper()
+        if len(origin_loc.aliases) == 1 and 1 <= len(origin_loc.aliases[0]) <= 6 and origin_loc.aliases[0].isupper()
+        else None
+    )
+    pref_dest_code = (dest_station_code or "").strip().upper() or (
+        dest_loc.aliases[0].upper()
+        if len(dest_loc.aliases) == 1 and 1 <= len(dest_loc.aliases[0]) <= 6 and dest_loc.aliases[0].isupper()
+        else None
+    )
     if (
-        origin_loc.name.strip().lower() == dest_loc.name.strip().lower()
-        and haversine_km(
-            (origin_loc.latitude, origin_loc.longitude),
-            (dest_loc.latitude, dest_loc.longitude),
+        (pref_origin_code and pref_dest_code and pref_origin_code == pref_dest_code)
+        or (
+            origin_loc.name.strip().lower() == dest_loc.name.strip().lower()
+            and haversine_km(
+                (origin_loc.latitude, origin_loc.longitude),
+                (dest_loc.latitude, dest_loc.longitude),
+            )
+            < 1.0
         )
-        < 1.0
     ):
-        raise ValueError("Origin and destination cities must be different.")
+        raise ValueError("Origin and destination stations/cities must be different.")
     all_hubs = hubs_dir.load_hubs()
 
     origin_coords = (origin_loc.latitude, origin_loc.longitude)
@@ -1274,6 +1314,27 @@ def optimize_routes(
         max_radius_km=dest_radius_km,
         side="destination",
     )
+
+    # Force-include the exact user-selected railway station (even if low train count or not in CSV)
+    if hasattr(hubs_dir, "get_station_hub"):
+        if pref_origin_code:
+            exact_o = hubs_dir.get_station_hub(pref_origin_code)  # type: ignore[attr-defined]
+            if exact_o is not None:
+                if not any(h.code == exact_o.code for h in included_origins):
+                    dist = round(haversine_km(origin_coords, (exact_o.latitude, exact_o.longitude)), 1)
+                    included_origins.insert(0, exact_o.model_copy(update={"distance_from_origin_km": dist}))
+                    excluded_origins = [h for h in excluded_origins if h.code != exact_o.code]
+                if not any(h.code == exact_o.code for h in all_hubs):
+                    all_hubs = [exact_o, *all_hubs]
+        if pref_dest_code:
+            exact_d = hubs_dir.get_station_hub(pref_dest_code)  # type: ignore[attr-defined]
+            if exact_d is not None:
+                if not any(h.code == exact_d.code for h in included_dests):
+                    dist = round(haversine_km(dest_coords, (exact_d.latitude, exact_d.longitude)), 1)
+                    included_dests.insert(0, exact_d.model_copy(update={"distance_from_destination_km": dist}))
+                    excluded_dests = [h for h in excluded_dests if h.code != exact_d.code]
+                if not any(h.code == exact_d.code for h in all_hubs):
+                    all_hubs = [exact_d, *all_hubs]
 
     # Dynamic railways.db station enrichment for non-CSV towns/cities lacking a curated hub nearby
     if hasattr(hubs_dir, "nearby_db_rail_hubs"):
@@ -1361,6 +1422,8 @@ def optimize_routes(
         preference=preference,
         max_rail_pairs=max_rail_pairs,
         max_flight_pairs=max_flight_pairs,
+        preferred_origin_code=pref_origin_code,
+        preferred_dest_code=pref_dest_code,
     )
 
     effective_classes = preferred_classes or PREFERENCE_CLASS_ORDER[preference]

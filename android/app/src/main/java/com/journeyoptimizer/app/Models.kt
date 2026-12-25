@@ -227,7 +227,24 @@ data class SavedJourneyItem(
     val date: String,
     val mode: String,
     val preference: String,
-    val bestPrice: Double? = null
+    val bestPrice: Double? = null,
+    val originCode: String = "",
+    val destCode: String = ""
+)
+
+data class CaptchaChallenge(
+    val captchaId: String,
+    val imageBase64: String,
+    val expiresInSeconds: Int = 300,
+    val length: Int = 6,
+    val isLocal: Boolean = false,
+    val localCode: String = ""
+)
+
+data class CaptchaVerifyResult(
+    val captchaToken: String,
+    val usesRemaining: Int = 5,
+    val expiresInSeconds: Int = 600
 )
 
 data class RouteOption(

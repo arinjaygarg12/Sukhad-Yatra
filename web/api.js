@@ -1,4 +1,4 @@
-// API client for Sukhad Yatra FastAPI backend with cold-start retry and request cancellation.
+// API client for Sukhad Yatra FastAPI backend with station search, CAPTCHA, and cold-start retry.
 
 const RETRYABLE_STATUSES = new Set([500, 502, 503, 504]);
 const PERMANENT_502_MARKERS = [
@@ -26,14 +26,19 @@ function authHeaders(extra = {}) {
   return headers;
 }
 
-async function parseErrorDetail(resp) {
+async function parseErrorPayload(resp) {
   try {
     const body = await resp.json();
-    if (body && typeof body.detail === "string") return body.detail;
+    if (body && typeof body === "object") {
+      return {
+        detail: typeof body.detail === "string" ? body.detail : `HTTP ${resp.status}`,
+        captchaRequired: Boolean(body.captcha_required),
+      };
+    }
   } catch {
     // ignore non-JSON gateway HTML
   }
-  return `HTTP ${resp.status}`;
+  return { detail: `HTTP ${resp.status}`, captchaRequired: false };
 }
 
 function isRetryable502(detail) {
@@ -47,33 +52,70 @@ function delay(ms) {
 
 export async function fetchMeta() {
   const resp = await fetch("/api/meta", { headers: authHeaders() });
-  if (!resp.ok) throw new Error(await parseErrorDetail(resp));
+  if (!resp.ok) throw new Error((await parseErrorPayload(resp)).detail);
   return resp.json();
 }
 
-export async function searchCities(query, { limit = 12, remote = "auto", signal } = {}) {
+export async function searchStations(
+  query,
+  { limit = 15, includePlaces = true, remote = "auto", signal } = {}
+) {
   const params = new URLSearchParams({
     q: query || "",
     limit: String(limit),
+    include_places: includePlaces ? "true" : "false",
     remote,
   });
-  const resp = await fetch(`/api/cities/search?${params.toString()}`, {
+  const resp = await fetch(`/api/stations/search?${params.toString()}`, {
     headers: authHeaders(),
     signal,
   });
   if (!resp.ok) {
-    throw new Error(await parseErrorDetail(resp));
+    throw new Error((await parseErrorPayload(resp)).detail);
   }
   return resp.json();
 }
 
+export async function fetchCaptchaChallenge({ signal } = {}) {
+  const resp = await fetch("/api/captcha/new", {
+    headers: authHeaders(),
+    cache: "no-store",
+    signal,
+  });
+  if (!resp.ok) {
+    throw new Error((await parseErrorPayload(resp)).detail);
+  }
+  return resp.json();
+}
+
+export async function verifyCaptchaChallenge(captchaId, captchaAnswer) {
+  const resp = await fetch("/api/captcha/verify", {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      captcha_id: captchaId,
+      captcha_answer: captchaAnswer,
+    }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.verified) {
+    const err = new Error(data.detail || `CAPTCHA verification failed (HTTP ${resp.status})`);
+    err.status = resp.status;
+    err.captchaRequired = true;
+    throw err;
+  }
+  return data;
+}
+
 export async function fetchNearbyHubs(
-  { origin, dest, originRadiusKm, destRadiusKm },
+  { origin, dest, originCode, destCode, originRadiusKm, destRadiusKm },
   { signal } = {}
 ) {
   const params = new URLSearchParams({
     origin: origin || "",
     dest: dest || "",
+    origin_code: originCode || "",
+    dest_code: destCode || "",
     origin_radius_km: String(originRadiusKm),
     dest_radius_km: String(destRadiusKm),
   });
@@ -82,21 +124,23 @@ export async function fetchNearbyHubs(
     signal,
   });
   if (!resp.ok) {
-    throw new Error(await parseErrorDetail(resp));
+    throw new Error((await parseErrorPayload(resp)).detail);
   }
   return resp.json();
 }
 
-export async function optimizeRoutes(payload, { onRetry, signal } = {}) {
+export async function optimizeRoutes(payload, { captchaToken, onRetry, signal } = {}) {
   const maxAttempts = 3;
   const backoffs = [1500, 3500];
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let resp;
     try {
+      const extraHeaders = { "Content-Type": "application/json" };
+      if (captchaToken) extraHeaders["X-Captcha-Token"] = captchaToken;
       resp = await fetch("/api/optimize", {
         method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
+        headers: authHeaders(extraHeaders),
         body: JSON.stringify(payload),
         signal,
       });
@@ -112,16 +156,23 @@ export async function optimizeRoutes(payload, { onRetry, signal } = {}) {
 
     if (resp.ok) {
       const data = await resp.json();
+      const usesLeftRaw = resp.headers.get("X-Captcha-Uses-Remaining");
       return {
         data,
         cacheStatus: resp.headers.get("X-Cache") || "MISS",
+        captchaUsesRemaining: usesLeftRaw !== null ? Number(usesLeftRaw) : null,
       };
     }
 
-    const detail = await parseErrorDetail(resp);
+    const parsedErr = await parseErrorPayload(resp);
+    const isCaptchaFail =
+      resp.status === 403 &&
+      (resp.headers.get("X-Captcha-Required") === "true" || parsedErr.captchaRequired);
+
     const canRetry =
+      !isCaptchaFail &&
       RETRYABLE_STATUSES.has(resp.status) &&
-      (resp.status !== 502 || isRetryable502(detail));
+      (resp.status !== 502 || isRetryable502(parsedErr.detail));
 
     if (canRetry && attempt < maxAttempts) {
       if (onRetry) onRetry(attempt + 1, maxAttempts);
@@ -129,8 +180,9 @@ export async function optimizeRoutes(payload, { onRetry, signal } = {}) {
       continue;
     }
 
-    const error = new Error(detail);
+    const error = new Error(parsedErr.detail);
     error.status = resp.status;
+    error.captchaRequired = isCaptchaFail;
     throw error;
   }
 

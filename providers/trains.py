@@ -19,6 +19,7 @@ from config import (
     MAX_TRAINS_TOTAL,
     TRAIN_BOOKING_WINDOW_DAYS,
     haversine_km,
+    is_safe_http_url,
 )
 from models import AvailabilityStatus, Hub, TransitLeg
 from providers.cache import DiskResponseCache
@@ -985,6 +986,8 @@ class IrctcDevTrainProvider:
             )
 
         self._acquire_rate_slot(pace_rate_limit)
+        if not is_safe_http_url(self.base_url):
+            raise RuntimeError(f"Unsafe IRCTC_DEV_BASE_URL scheme: {self.base_url!r}")
         query = urllib.parse.urlencode(sorted(params.items()))
         url = f"{self.base_url}{path}?{query}"
         headers = {
@@ -1185,8 +1188,9 @@ class IrctcDevTrainProvider:
             return {str(k): float(v) for k, v in cached.items()}
 
         try:
+            safe_train_no = urllib.parse.quote(str(train_no).strip(), safe="")
             payload = self._get_json(
-                f"/api/v1/trains/{train_no}/fare",
+                f"/api/v1/trains/{safe_train_no}/fare",
                 {
                     "from": from_code,
                     "to": to_code,
@@ -1245,8 +1249,9 @@ class IrctcDevTrainProvider:
             return parse_irctc_availability(cached_calendar[target_iso])
 
         try:
+            safe_train_no = urllib.parse.quote(str(train_no).strip(), safe="")
             payload = self._get_json(
-                f"/api/v1/trains/{train_no}/availability",
+                f"/api/v1/trains/{safe_train_no}/availability",
                 {
                     "from": from_code,
                     "to": to_code,

@@ -126,12 +126,20 @@ object OptimizerEngine {
         corridorCounts: Map<String, Int>,
         maxHubsPerMode: Int,
         preference: PreferenceMode,
-        maxRailPairs: Int
+        maxRailPairs: Int,
+        preferredOriginCode: String? = null,
+        preferredDestCode: String? = null
     ): List<Pair<Hub, Hub>> {
-        val cappedOrig = capHubsPerMode(originHubs, isOrigin = true, limit = maxHubsPerMode)
+        var cappedOrig = capHubsPerMode(originHubs, isOrigin = true, limit = maxHubsPerMode)
             .filter { it.mode == TransportMode.RAIL }
-        val cappedDest = capHubsPerMode(destHubs, isOrigin = false, limit = maxHubsPerMode)
+        var cappedDest = capHubsPerMode(destHubs, isOrigin = false, limit = maxHubsPerMode)
             .filter { it.mode == TransportMode.RAIL }
+        if (!preferredOriginCode.isNullOrBlank() && cappedOrig.none { it.code == preferredOriginCode }) {
+            originHubs.firstOrNull { it.code == preferredOriginCode }?.let { cappedOrig = listOf(it) + cappedOrig }
+        }
+        if (!preferredDestCode.isNullOrBlank() && cappedDest.none { it.code == preferredDestCode }) {
+            destHubs.firstOrNull { it.code == preferredDestCode }?.let { cappedDest = listOf(it) + cappedDest }
+        }
         val directKm = GeoUtils.haversineKm(originCoords, destCoords)
 
         val anyCatalogHit = corridorCounts.isNotEmpty() && cappedOrig.any { o ->
@@ -154,6 +162,8 @@ object OptimizerEngine {
                 val oTier = if (oDist <= 8.0) (TIER_PRIORITY[oHub.tier] ?: 2) * 8.0 else if (oHub.tier == "regional") 35.0 else (TIER_PRIORITY[oHub.tier] ?: 2) * 10.0
                 val dTier = if (dDist <= 8.0) (TIER_PRIORITY[dHub.tier] ?: 2) * 8.0 else if (dHub.tier == "regional") 35.0 else (TIER_PRIORITY[dHub.tier] ?: 2) * 10.0
                 var score = (oDist + dPenalty) * localWeight + detourKm * 1.2 + oTier + dTier
+                if (!preferredOriginCode.isNullOrBlank() && oHub.code == preferredOriginCode) score -= 35.0
+                if (!preferredDestCode.isNullOrBlank() && dHub.code == preferredDestCode) score -= 35.0
                 if (anyCatalogHit) {
                     val cnt = corridorCounts["${oHub.code}:${dHub.code}"] ?: 0
                     score += if (cnt > 0) -min(24.0, cnt * 2.0) else 60.0
@@ -571,7 +581,11 @@ object OptimizerEngine {
         useMock: Boolean,
         maxRailPairs: Int,
         maxTrainsTotal: Int = DEFAULT_MAX_TRAINS_TOTAL,
-        timeWindow: TimeWindowConfig = TimeWindowConfig()
+        timeWindow: TimeWindowConfig = TimeWindowConfig(),
+        originStationCode: String? = null,
+        destStationCode: String? = null,
+        preferredClassesOverride: List<String>? = null,
+        strictClassesOverride: Boolean? = null
     ): OptimizationResult {
         val today = LocalDate.now()
         val daysAhead = ChronoUnit.DAYS.between(today, travelDate).toInt()
@@ -580,10 +594,18 @@ object OptimizerEngine {
             "Travel date $travelDate exceeds $FLIGHT_BOOKING_WINDOW_DAYS-day advance window."
         }
 
-        val originLoc = catalog.resolveCity(originCityName)
-        val destLoc = catalog.resolveCity(destCityName)
+        val originLoc = catalog.resolveCity(originCityName, stationCode = originStationCode)
+        val destLoc = catalog.resolveCity(destCityName, stationCode = destStationCode)
+        val prefOriginCode = originStationCode?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+            ?: originLoc.aliases.singleOrNull()?.takeIf { it.length in 1..6 && it.all { ch -> ch.isUpperCase() || ch.isDigit() } }
+        val prefDestCode = destStationCode?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+            ?: destLoc.aliases.singleOrNull()?.takeIf { it.length in 1..6 && it.all { ch -> ch.isUpperCase() || ch.isDigit() } }
         val origCoords = Pair(originLoc.latitude, originLoc.longitude)
         val destCoords = Pair(destLoc.latitude, destLoc.longitude)
+        require(
+            !(prefOriginCode != null && prefDestCode != null && prefOriginCode == prefDestCode) &&
+                !(originLoc.name.equals(destLoc.name, ignoreCase = true) && GeoUtils.haversineKm(origCoords, destCoords) < 1.0)
+        ) { "Origin and destination stations/cities must be different." }
 
         val warnings = mutableListOf<String>()
         val trainsWithinWindow = daysAhead <= TRAIN_BOOKING_WINDOW_DAYS
@@ -607,8 +629,45 @@ object OptimizerEngine {
             warnings.add("Live flight search skipped: IGNAV_API_KEY not configured.")
         }
 
-        val (incOrigin, excOrigin) = filterHubsWithinRadius(origCoords, catalog.hubs, originRadiusKm, isOrigin = true)
-        val (incDest, excDest) = filterHubsWithinRadius(destCoords, catalog.hubs, destRadiusKm, isOrigin = false)
+        val (rawIncOrigin, rawExcOrigin) = filterHubsWithinRadius(origCoords, catalog.hubs, originRadiusKm, isOrigin = true)
+        val (rawIncDest, rawExcDest) = filterHubsWithinRadius(destCoords, catalog.hubs, destRadiusKm, isOrigin = false)
+        val incOrigin = rawIncOrigin.toMutableList()
+        val excOrigin = rawExcOrigin.toMutableList()
+        val incDest = rawIncDest.toMutableList()
+        val excDest = rawExcDest.toMutableList()
+
+        // Force-include exact user-selected railway stations (even if absent from curated hubs CSV)
+        if (prefOriginCode != null && incOrigin.none { it.code == prefOriginCode }) {
+            catalog.findStationHub(prefOriginCode)?.let { h ->
+                val d = (GeoUtils.haversineKm(origCoords, h.latitude to h.longitude) * 10.0).roundToInt() / 10.0
+                incOrigin.add(0, h.copy(distanceFromOriginKm = d))
+                excOrigin.removeAll { it.code == h.code }
+            }
+        }
+        if (prefDestCode != null && incDest.none { it.code == prefDestCode }) {
+            catalog.findStationHub(prefDestCode)?.let { h ->
+                val d = (GeoUtils.haversineKm(destCoords, h.latitude to h.longitude) * 10.0).roundToInt() / 10.0
+                incDest.add(0, h.copy(distanceFromDestKm = d))
+                excDest.removeAll { it.code == h.code }
+            }
+        }
+        // Dynamic station enrichment from bundled railways.db export when no curated rail hub sits nearby
+        val knownCodes = catalog.hubs.map { it.code.uppercase() }.toSet() +
+            incOrigin.map { it.code.uppercase() } + incDest.map { it.code.uppercase() }
+        if (incOrigin.none { it.mode == TransportMode.RAIL && (it.distanceFromOriginKm ?: 999.0) <= 20.0 }) {
+            catalog.nearbyDbRailHubs(origCoords, originRadiusKm, knownCodes, minTrains = 4, limit = 4).forEach { h ->
+                val d = (GeoUtils.haversineKm(origCoords, h.latitude to h.longitude) * 10.0).roundToInt() / 10.0
+                incOrigin.add(h.copy(distanceFromOriginKm = d))
+            }
+            incOrigin.sortBy { it.distanceFromOriginKm ?: 0.0 }
+        }
+        if (incDest.none { it.mode == TransportMode.RAIL && (it.distanceFromDestKm ?: 999.0) <= 20.0 }) {
+            catalog.nearbyDbRailHubs(destCoords, destRadiusKm, knownCodes, minTrains = 4, limit = 4).forEach { h ->
+                val d = (GeoUtils.haversineKm(destCoords, h.latitude to h.longitude) * 10.0).roundToInt() / 10.0
+                incDest.add(h.copy(distanceFromDestKm = d))
+            }
+            incDest.sortBy { it.distanceFromDestKm ?: 0.0 }
+        }
 
         val pairs = if (trainsWithinWindow && wantRail) {
             selectCandidatePairs(
@@ -619,13 +678,18 @@ object OptimizerEngine {
                 corridorCounts = catalog.corridorCounts,
                 maxHubsPerMode = catalog.envConfig.maxHubsPerMode,
                 preference = preference,
-                maxRailPairs = maxRailPairs
+                maxRailPairs = maxRailPairs,
+                preferredOriginCode = prefOriginCode,
+                preferredDestCode = prefDestCode
             )
         } else {
             emptyList()
         }
 
-        val (overrideClasses, maxClasses, strictClasses) = parseClassChoice(classChoice)
+        val (parsedClasses, parsedMax, parsedStrict) = parseClassChoice(classChoice)
+        val overrideClasses = preferredClassesOverride?.takeIf { it.isNotEmpty() } ?: parsedClasses
+        val maxClasses = if (preferredClassesOverride != null) null else parsedMax
+        val strictClasses = strictClassesOverride ?: parsedStrict
         val effectiveClasses = overrideClasses ?: PREFERENCE_CLASS_ORDER[preference] ?: listOf("3A", "SL")
 
         val candidates = mutableListOf<RouteOption>()

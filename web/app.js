@@ -1,15 +1,22 @@
 // Sukhad Yatra Web App — client state, pan-India autocomplete, route cards, hubs & comparison.
 
-import { fetchMeta, fetchNearbyHubs, optimizeRoutes, searchCities } from "/static/api.js?v=5";
+import {
+  fetchCaptchaChallenge,
+  fetchMeta,
+  fetchNearbyHubs,
+  optimizeRoutes,
+  searchStations,
+  verifyCaptchaChallenge,
+} from "/static/api.js?v=7";
 import { IndiaAtlasMap } from "/static/map.js?v=5";
 
 const POPULAR_CORRIDORS = [
-  { from: "Ropar", to: "Lucknow", note: "Punjab → UP · Nearby hubs" },
-  { from: "Delhi", to: "Varanasi", note: "Rail + Air corridor" },
-  { from: "Mumbai", to: "Pune", note: "Intercity express rail" },
-  { from: "Kanpur", to: "Kota", note: "Direct + 2-leg hub test" },
-  { from: "Bengaluru", to: "Kochi", note: "South India rail + air" },
-  { from: "Darbhanga", to: "Ujjain", note: "Beyond CSV · 8,100+ stations" },
+  { from: "Rupnagar", fromCode: "RPAR", to: "Lucknow", toCode: "LKO", note: "Punjab → UP · Nearby hubs" },
+  { from: "New Delhi", fromCode: "NDLS", to: "Varanasi Jn", toCode: "BSB", note: "Rail + Air corridor" },
+  { from: "Mumbai CSMT", fromCode: "CSMT", to: "Pune Jn", toCode: "PUNE", note: "Intercity express rail" },
+  { from: "Kanpur Central", fromCode: "CNB", to: "Kota Jn", toCode: "KOTA", note: "Direct + 2-leg hub test" },
+  { from: "KSR Bengaluru", fromCode: "SBC", to: "Ernakulam Jn", toCode: "ERS", note: "South India rail + air" },
+  { from: "Darbhanga Jn", fromCode: "DBG", to: "Ujjain Jn", toCode: "UJN", note: "Direct from railways.db" },
 ];
 
 const CLASS_PRESETS = {
@@ -32,14 +39,17 @@ const STORAGE_KEYS = {
   token: "sy_api_token",
   mock: "sy_mock_mode",
   remoteGeo: "sy_remote_geo",
+  stationsOnly: "sy_stations_only",
   recent: "sy_recent_searches",
   saved: "sy_saved_journeys",
 };
 
 const state = {
   meta: null,
-  origin: "Ropar",
+  origin: "Rupnagar",
+  originCode: "RPAR",
   dest: "Lucknow",
+  destCode: "LKO",
   date: isoDaysAhead(10),
   mode: "rail",
   preference: "balanced",
@@ -56,6 +66,14 @@ const state = {
   timeFilterStrict: false,
   useMock: false,
   remoteGeo: true,
+  stationsOnly: false,
+  captchaRequired: true,
+  captchaToken: null,
+  captchaUsesRemaining: 0,
+  captchaId: null,
+  captchaTimerHandle: null,
+  captchaExpiresAt: 0,
+  pendingSearchAfterCaptcha: false,
   result: null,
   preview: null,
   selectedRouteIdx: 0,
@@ -76,6 +94,52 @@ function esc(value) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function highlightMatch(text, query) {
+  const raw = String(text ?? "");
+  const q = String(query ?? "").trim();
+  if (!q) return esc(raw);
+  const idx = raw.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return esc(raw);
+  return (
+    esc(raw.slice(0, idx)) +
+    `<mark>${esc(raw.slice(idx, idx + q.length))}</mark>` +
+    esc(raw.slice(idx + q.length))
+  );
+}
+
+function escapeIcsText(val) {
+  return String(val ?? "")
+    .replace(/\\/g, "\\\\")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/;/g, "\\;")
+    .replace(/,/g, "\\,");
+}
+
+function syncCaptchaPassBadge() {
+  const el = $("captchaPassBadge");
+  if (!el) return;
+  if (state.captchaToken && state.captchaUsesRemaining > 0) {
+    el.textContent = `✓ Verified (${state.captchaUsesRemaining} left)`;
+    el.classList.remove("hidden");
+  } else {
+    el.classList.add("hidden");
+  }
+}
+
+function syncInputAffordances(side) {
+  const input = $(side === "origin" ? "originInput" : "destInput");
+  const badge = $(side === "origin" ? "originCodeBadge" : "destCodeBadge");
+  const clearBtn = $(side === "origin" ? "originClear" : "destClear");
+  const code = side === "origin" ? state.originCode : state.destCode;
+  if (clearBtn) clearBtn.classList.toggle("hidden", !input.value.trim());
+  if (code) {
+    badge.textContent = code;
+    badge.classList.remove("hidden");
+  } else {
+    badge.classList.add("hidden");
+  }
 }
 
 function isoDaysAhead(days) {
@@ -227,7 +291,9 @@ function updateActiveFilterCount() {
 function syncUrlParams() {
   const params = new URLSearchParams();
   if (state.origin) params.set("from", state.origin);
+  if (state.originCode) params.set("oc", state.originCode);
   if (state.dest) params.set("to", state.dest);
+  if (state.destCode) params.set("dc", state.destCode);
   if (state.date) params.set("date", state.date);
   params.set("mode", state.mode);
   params.set("pref", state.preference);
@@ -247,8 +313,14 @@ function syncUrlParams() {
 
 function loadFromUrlParams() {
   const params = new URLSearchParams(window.location.search);
-  if (params.get("from")) state.origin = params.get("from");
-  if (params.get("to")) state.dest = params.get("to");
+  if (params.get("from")) {
+    state.origin = params.get("from");
+    state.originCode = (params.get("oc") || "").toUpperCase();
+  }
+  if (params.get("to")) {
+    state.dest = params.get("to");
+    state.destCode = (params.get("dc") || "").toUpperCase();
+  }
   if (params.get("date")) state.date = params.get("date");
   if (["rail", "flight", "all"].includes(params.get("mode"))) state.mode = params.get("mode");
   if (["balanced", "cheapest", "fastest", "reliable"].includes(params.get("pref"))) {
@@ -267,16 +339,17 @@ function loadFromUrlParams() {
   return Boolean(params.get("from") && params.get("to") && params.get("autorun") === "1");
 }
 
-// ─── Autocomplete Combobox ───────────────────────────────────────────────────
+// ─── Station Autocomplete Combobox (Direct from railways.db) ─────────────────
 
-function setupCombobox(inputId, menuId, badgeId, side) {
+function setupCombobox(inputId, menuId, badgeId, clearId, side) {
   const input = $(inputId);
   const menu = $(menuId);
-  const badge = $(badgeId);
+  const clearBtn = $(clearId);
   let items = [];
   let activeIdx = -1;
   let debounce = null;
   let abortCtrl = null;
+  let activeQuery = "";
 
   const closeMenu = () => {
     menu.classList.add("hidden");
@@ -288,7 +361,7 @@ function setupCombobox(inputId, menuId, badgeId, side) {
     items = list;
     activeIdx = -1;
     if (!list.length) {
-      menu.innerHTML = `<div class="combo-empty">${esc(emptyMsg || "No matching Indian cities or stations found.")}</div>`;
+      menu.innerHTML = `<div class="combo-empty">${esc(emptyMsg || "No matching railway stations found.")}</div>`;
       menu.classList.remove("hidden");
       input.setAttribute("aria-expanded", "true");
       return;
@@ -297,23 +370,24 @@ function setupCombobox(inputId, menuId, badgeId, side) {
     const rows = list
       .map((item, idx) => {
         const srcLabel =
-          item.source === "station" ? "Station" : item.source === "osm" ? "Live Map" : "City";
+          item.source === "station" ? "DB Station" : item.source === "osm" ? "Live Map" : "City";
         const metaParts = [];
         if (item.state) metaParts.push(item.state);
         if (item.source === "station" && item.train_count) {
           metaParts.push(`${item.train_count} trains`);
-        } else if (item.aliases && item.aliases.length) {
+        }
+        if (item.aliases && item.aliases.length) {
           metaParts.push(`also ${item.aliases.slice(0, 2).join(", ")}`);
         }
         return `
           <button type="button" class="combo-item" data-idx="${idx}" role="option">
             <div class="combo-item-left">
-              <span class="combo-item-name">${esc(item.name)}</span>
+              <span class="combo-item-name">${highlightMatch(item.name, activeQuery)}</span>
               <span class="combo-item-meta">${esc(metaParts.join(" · ") || "India")}</span>
             </div>
             <div class="combo-item-right">
-              ${item.code ? `<span class="src-badge mono">${esc(item.code)}</span>` : ""}
-              <span class="src-badge src-${esc(item.source || "city")}">${srcLabel}</span>
+              ${item.code ? `<span class="src-badge mono">${highlightMatch(item.code, activeQuery)}</span>` : ""}
+              <span class="src-badge src-${esc(item.source || "station")}">${srcLabel}</span>
             </div>
           </button>`;
       })
@@ -333,42 +407,76 @@ function setupCombobox(inputId, menuId, badgeId, side) {
   const selectItem = (item) => {
     if (!item) return;
     input.value = item.name;
-    if (side === "origin") state.origin = item.name;
-    else state.dest = item.name;
-    if (item.code) {
-      badge.textContent = item.code;
-      badge.classList.remove("hidden");
+    const code = (item.code || "").toUpperCase();
+    if (side === "origin") {
+      state.origin = item.name;
+      state.originCode = code;
     } else {
-      badge.classList.add("hidden");
+      state.dest = item.name;
+      state.destCode = code;
     }
+    syncInputAffordances(side);
     closeMenu();
     schedulePreview();
   };
 
   const fetchList = async (q) => {
+    activeQuery = q.trim();
     if (abortCtrl) abortCtrl.abort();
     abortCtrl = new AbortController();
     try {
-      const remoteMode = state.remoteGeo ? (q.trim().length >= 3 ? "auto" : "never") : "never";
-      const data = await searchCities(q, { limit: 12, remote: remoteMode, signal: abortCtrl.signal });
+      const includePlaces = !state.stationsOnly;
+      const remoteMode =
+        includePlaces && state.remoteGeo ? (activeQuery.length >= 3 ? "auto" : "never") : "never";
+      const data = await searchStations(q, {
+        limit: 15,
+        includePlaces,
+        remote: remoteMode,
+        signal: abortCtrl.signal,
+      });
+      const totalStations = Number(state.meta?.capabilities?.railway_stations || 0);
       const heading =
-        q.trim().length === 0
-          ? "Major Indian Cities"
-          : `${data.count} match${data.count === 1 ? "" : "es"} across cities, stations & live map`;
+        activeQuery.length === 0
+          ? `Top junctions from main database${totalStations ? ` (${totalStations.toLocaleString("en-IN")} stations)` : ""}`
+          : state.stationsOnly
+            ? `${data.count} station match${data.count === 1 ? "" : "es"} in railways.db`
+            : `${data.count} match${data.count === 1 ? "" : "es"} (stations from railways.db first)`;
       renderMenu(data.results || [], heading);
     } catch (err) {
       if (err && err.name === "AbortError") return;
-      renderMenu([], "", err.message || "Search unavailable.");
+      renderMenu([], "", err.message || "Station search unavailable.");
     }
   };
 
+  if (clearBtn) {
+    clearBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      input.value = "";
+      if (side === "origin") {
+        state.origin = "";
+        state.originCode = "";
+      } else {
+        state.dest = "";
+        state.destCode = "";
+      }
+      syncInputAffordances(side);
+      input.focus();
+      fetchList("");
+    });
+  }
+
   input.addEventListener("focus", () => fetchList(input.value));
   input.addEventListener("input", () => {
-    if (side === "origin") state.origin = input.value;
-    else state.dest = input.value;
-    badge.classList.add("hidden");
+    if (side === "origin") {
+      state.origin = input.value;
+      state.originCode = "";
+    } else {
+      state.dest = input.value;
+      state.destCode = "";
+    }
+    syncInputAffordances(side);
     clearTimeout(debounce);
-    debounce = setTimeout(() => fetchList(input.value), 200);
+    debounce = setTimeout(() => fetchList(input.value), 150);
     schedulePreview();
   });
 
@@ -403,6 +511,99 @@ function setupCombobox(inputId, menuId, badgeId, side) {
   });
 }
 
+// ─── CAPTCHA Verification Modal ──────────────────────────────────────────────
+
+function stopCaptchaTimer() {
+  if (state.captchaTimerHandle) {
+    clearInterval(state.captchaTimerHandle);
+    state.captchaTimerHandle = null;
+  }
+}
+
+function updateCaptchaTimerLabel() {
+  const el = $("captchaTimer");
+  if (!el) return;
+  const leftSec = Math.max(0, Math.ceil((state.captchaExpiresAt - Date.now()) / 1000));
+  const m = Math.floor(leftSec / 60);
+  const s = String(leftSec % 60).padStart(2, "0");
+  el.textContent = leftSec > 0 ? `Expires in ${m}:${s}` : "Expired — click ↻ to refresh";
+}
+
+async function loadNewCaptcha(initialError = "") {
+  const img = $("captchaImg");
+  const loading = $("captchaLoading");
+  const errEl = $("captchaError");
+  const input = $("captchaInput");
+  loading.classList.remove("hidden");
+  if (initialError) {
+    errEl.textContent = initialError;
+    errEl.classList.remove("hidden");
+  } else {
+    errEl.classList.add("hidden");
+  }
+  input.value = "";
+  stopCaptchaTimer();
+
+  try {
+    const challenge = await fetchCaptchaChallenge();
+    state.captchaId = challenge.captcha_id;
+    state.captchaExpiresAt = Date.now() + (challenge.expires_in_seconds || 300) * 1000;
+    img.src = `data:${challenge.content_type || "image/png"};base64,${challenge.image_base64}`;
+    updateCaptchaTimerLabel();
+    state.captchaTimerHandle = setInterval(updateCaptchaTimerLabel, 1000);
+    setTimeout(() => input.focus(), 40);
+  } catch (err) {
+    errEl.textContent = err.message || "Unable to load CAPTCHA challenge.";
+    errEl.classList.remove("hidden");
+  } finally {
+    loading.classList.add("hidden");
+  }
+}
+
+function openCaptchaModal(initialError = "", resumeSearch = true) {
+  state.pendingSearchAfterCaptcha = resumeSearch;
+  openModal("captchaModal");
+  loadNewCaptcha(initialError);
+}
+
+async function handleCaptchaSubmit(e) {
+  e.preventDefault();
+  const ans = $("captchaInput").value.trim().toUpperCase();
+  const errEl = $("captchaError");
+  const btn = $("btnCaptchaVerify");
+  if (!state.captchaId || !ans) {
+    errEl.textContent = "Please enter the characters shown in the image.";
+    errEl.classList.remove("hidden");
+    return;
+  }
+  btn.disabled = true;
+  errEl.classList.add("hidden");
+  try {
+    const res = await verifyCaptchaChallenge(state.captchaId, ans);
+    state.captchaToken = res.captcha_token;
+    state.captchaUsesRemaining = res.uses_remaining || 1;
+    state.captchaId = null;
+    stopCaptchaTimer();
+    syncCaptchaPassBadge();
+    closeModal("captchaModal");
+    showToast(`Verified · ${state.captchaUsesRemaining} searches unlocked`);
+    if (state.pendingSearchAfterCaptcha) {
+      state.pendingSearchAfterCaptcha = false;
+      runSearch();
+    }
+  } catch (err) {
+    errEl.textContent = err.message || "Incorrect CAPTCHA. Please try again.";
+    errEl.classList.remove("hidden");
+    if (String(err.message || "").toLowerCase().includes("new challenge") || String(err.message || "").toLowerCase().includes("expired") || String(err.message || "").toLowerCase().includes("not found")) {
+      await loadNewCaptcha(err.message);
+    } else {
+      $("captchaInput").select();
+    }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 // ─── Live Map Hub Preview ────────────────────────────────────────────────────
 
 function schedulePreview() {
@@ -418,6 +619,8 @@ async function loadNearbyPreview() {
     const preview = await fetchNearbyHubs({
       origin: o,
       dest: d,
+      originCode: state.originCode,
+      destCode: state.destCode,
       originRadiusKm: state.originRadiusKm,
       destRadiusKm: state.destRadiusKm,
     });
@@ -492,7 +695,7 @@ function renderEmptyState() {
     <div class="empty-atlas">
       <h2>Search anywhere across India</h2>
       <p>
-        Enter any of our curated cities, <strong>8,100+ Indian Railways stations</strong>, or any town fetched live from OpenStreetMap.
+        Enter any of our <strong>${Number(state.meta?.capabilities?.railway_stations || 8111).toLocaleString("en-IN")} Indian Railways stations directly from the main database</strong>, plus city aliases or live OpenStreetMap places.
         Sukhad Yatra scans nearby junctions &amp; airports within your radius and compares door-to-door time, total cost (incl. ₹${state.meta?.defaults?.transfer_rate_per_km ?? 4}/km local transfer), and live waitlist odds.
       </p>
       <div class="section-label">Popular Corridors</div>
@@ -514,14 +717,14 @@ function renderEmptyState() {
   document.querySelectorAll("[data-popular]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const c = POPULAR_CORRIDORS[Number(btn.dataset.popular)];
-      applyQuickJourney(c.from, c.to, state.date, "all", state.preference);
+      applyQuickJourney(c.from, c.to, state.date, "all", state.preference, c.fromCode || "", c.toCode || "");
     });
   });
 
   document.querySelectorAll("[data-recent]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const r = recent[Number(btn.dataset.recent)];
-      applyQuickJourney(r.origin, r.dest, r.date, r.mode, r.preference);
+      applyQuickJourney(r.origin, r.dest, r.date, r.mode, r.preference, r.originCode || "", r.destCode || "");
     });
   });
 }
@@ -574,11 +777,11 @@ function downloadReminderIcs(info, kind) {
     `UID:${kind}-${targetDate}-${Date.now()}@sukhadyatra`,
     `DTSTART:${formatIcsUtc(targetDate, targetTime)}`,
     `DTEND:${formatIcsUtc(targetDate, endTime)}`,
-    `SUMMARY:${summary}`,
-    `DESCRIPTION:${desc}`,
+    `SUMMARY:${escapeIcsText(summary)}`,
+    `DESCRIPTION:${escapeIcsText(desc)}`,
     "BEGIN:VALARM",
     "ACTION:DISPLAY",
-    `DESCRIPTION:${summary}`,
+    `DESCRIPTION:${escapeIcsText(summary)}`,
     "TRIGGER:-PT5M",
     "END:VALARM",
     "END:VEVENT",
@@ -1102,6 +1305,11 @@ async function runSearch() {
   state.date = travelDate;
   syncUrlParams();
 
+  if (state.captchaRequired && !state.captchaToken) {
+    openCaptchaModal("", true);
+    return;
+  }
+
   if (state.searchAbort) state.searchAbort.abort();
   state.searchAbort = new AbortController();
 
@@ -1115,6 +1323,8 @@ async function runSearch() {
   const payload = {
     origin_city: origin,
     destination_city: dest,
+    origin_station_code: state.originCode || null,
+    destination_station_code: state.destCode || null,
     travel_date: travelDate,
     origin_radius_km: state.originRadiusKm,
     dest_radius_km: state.destRadiusKm,
@@ -1133,7 +1343,8 @@ async function runSearch() {
   };
 
   try {
-    const { data, cacheStatus } = await optimizeRoutes(payload, {
+    const { data, cacheStatus, captchaUsesRemaining } = await optimizeRoutes(payload, {
+      captchaToken: state.captchaToken,
       signal: state.searchAbort.signal,
       onRetry: (attempt, total) => {
         renderBanners([
@@ -1141,6 +1352,11 @@ async function runSearch() {
         ]);
       },
     });
+    if (captchaUsesRemaining !== null) {
+      state.captchaUsesRemaining = captchaUsesRemaining;
+      if (captchaUsesRemaining <= 0) state.captchaToken = null;
+      syncCaptchaPassBadge();
+    }
 
     state.result = data;
     state.selectedRouteIdx = 0;
@@ -1171,13 +1387,22 @@ async function runSearch() {
     renderResults();
     saveRecentSearch({
       origin: data.origin_city.name,
+      originCode: state.originCode,
       dest: data.destination_city.name,
+      destCode: state.destCode,
       date: travelDate,
       mode: state.mode,
       preference: state.preference,
     });
   } catch (err) {
     if (err && err.name === "AbortError") return;
+    if (err && err.captchaRequired) {
+      state.captchaToken = null;
+      state.captchaUsesRemaining = 0;
+      syncCaptchaPassBadge();
+      openCaptchaModal(err.message || "Please verify CAPTCHA to continue.", true);
+      return;
+    }
     if (err && err.status === 401) {
       renderBanners([
         { kind: "error", text: "Unauthorized: enter your APP_CLIENT_TOKEN in Settings to search." },
@@ -1197,15 +1422,19 @@ async function runSearch() {
   }
 }
 
-function applyQuickJourney(from, to, dateStr, mode, pref) {
+function applyQuickJourney(from, to, dateStr, mode, pref, fromCode = "", toCode = "") {
   state.origin = from;
+  state.originCode = fromCode;
   state.dest = to;
+  state.destCode = toCode;
   state.date = dateStr || state.date;
   state.mode = mode || state.mode;
   state.preference = pref || state.preference;
 
   $("originInput").value = state.origin;
   $("destInput").value = state.dest;
+  syncInputAffordances("origin");
+  syncInputAffordances("dest");
   $("dateInput").value = state.date;
   document.querySelectorAll(".seg-btn").forEach((b) => {
     const active = b.dataset.mode === state.mode;
@@ -1236,7 +1465,9 @@ function saveCurrentRouteFavorite() {
   const favs = readJsonStore(STORAGE_KEYS.saved, []);
   const entry = {
     origin: state.result.origin_city.name,
+    originCode: state.originCode,
     dest: state.result.destination_city.name,
+    destCode: state.destCode,
     date: state.date,
     mode: state.mode,
     preference: state.preference,
@@ -1276,14 +1507,14 @@ function openSavedModal() {
     btn.addEventListener("click", () => {
       const f = favs[Number(btn.dataset.loadFav)];
       closeModal("savedModal");
-      applyQuickJourney(f.origin, f.dest, f.date, f.mode, f.preference);
+      applyQuickJourney(f.origin, f.dest, f.date, f.mode, f.preference, f.originCode || "", f.destCode || "");
     })
   );
   body.querySelectorAll("[data-load-rec]").forEach((btn) =>
     btn.addEventListener("click", () => {
       const r = recent[Number(btn.dataset.loadRec)];
       closeModal("savedModal");
-      applyQuickJourney(r.origin, r.dest, r.date, r.mode, r.preference);
+      applyQuickJourney(r.origin, r.dest, r.date, r.mode, r.preference, r.originCode || "", r.destCode || "");
     })
   );
   openModal("savedModal");
@@ -1308,6 +1539,7 @@ function openModal(id) {
 
 function closeModal(id) {
   $(id).classList.add("hidden");
+  if (id === "captchaModal") stopCaptchaTimer();
 }
 
 // ─── Wire Events & Init ──────────────────────────────────────────────────────
@@ -1341,8 +1573,11 @@ function bindEvents() {
     $("destInput").value = tmp;
     state.origin = $("originInput").value;
     state.dest = $("destInput").value;
-    $("originCodeBadge").classList.add("hidden");
-    $("destCodeBadge").classList.add("hidden");
+    const tmpCode = state.originCode;
+    state.originCode = state.destCode;
+    state.destCode = tmpCode;
+    syncInputAffordances("origin");
+    syncInputAffordances("dest");
     schedulePreview();
   });
 
@@ -1359,7 +1594,9 @@ function bindEvents() {
       if (days > 60 && state.mode === "rail") {
         state.mode = "all";
         document.querySelectorAll(".seg-btn").forEach((b) => {
-          b.classList.toggle("active", b.dataset.mode === "all");
+          const active = b.dataset.mode === "all";
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", String(active));
         });
         syncCtaLabel();
       }
@@ -1549,10 +1786,18 @@ function bindEvents() {
     }
   });
 
+  $("captchaForm").addEventListener("submit", handleCaptchaSubmit);
+  $("btnCaptchaRefresh").addEventListener("click", () => loadNewCaptcha());
+
   $("settingMockMode").addEventListener("change", (e) => {
     state.useMock = e.target.checked;
     writeJsonStore(STORAGE_KEYS.mock, state.useMock);
     syncDemoUI();
+  });
+
+  $("settingStationsOnly").addEventListener("change", (e) => {
+    state.stationsOnly = e.target.checked;
+    writeJsonStore(STORAGE_KEYS.stationsOnly, state.stationsOnly);
   });
 
   $("settingRemoteGeo").addEventListener("change", (e) => {
@@ -1581,7 +1826,7 @@ function bindEvents() {
 
   document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
     backdrop.addEventListener("click", (e) => {
-      if (e.target === backdrop) backdrop.classList.add("hidden");
+      if (e.target === backdrop) closeModal(backdrop.id);
     });
   });
 
@@ -1591,6 +1836,7 @@ function bindEvents() {
 
     if (e.key === "Escape") {
       document.querySelectorAll(".modal-backdrop").forEach((m) => m.classList.add("hidden"));
+      stopCaptchaTimer();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
@@ -1619,9 +1865,12 @@ async function init() {
   // Restore local preferences
   const savedMock = readJsonStore(STORAGE_KEYS.mock, null);
   const savedRemoteGeo = readJsonStore(STORAGE_KEYS.remoteGeo, true);
+  const savedStationsOnly = readJsonStore(STORAGE_KEYS.stationsOnly, false);
   if (savedMock !== null) state.useMock = Boolean(savedMock);
   state.remoteGeo = Boolean(savedRemoteGeo);
+  state.stationsOnly = Boolean(savedStationsOnly);
   $("settingRemoteGeo").checked = state.remoteGeo;
+  $("settingStationsOnly").checked = state.stationsOnly;
   try {
     $("settingApiToken").value = localStorage.getItem(STORAGE_KEYS.token) || "";
   } catch {}
@@ -1653,12 +1902,15 @@ async function init() {
     b.classList.toggle("active", b.dataset.pref === state.preference);
   });
 
-  setupCombobox("originInput", "originMenu", "originCodeBadge", "origin");
-  setupCombobox("destInput", "destMenu", "destCodeBadge", "dest");
+  setupCombobox("originInput", "originMenu", "originCodeBadge", "originClear", "origin");
+  setupCombobox("destInput", "destMenu", "destCodeBadge", "destClear", "dest");
+  syncInputAffordances("origin");
+  syncInputAffordances("dest");
   bindEvents();
   syncDemoUI();
   syncCtaLabel();
   syncDateWindowBadge();
+  syncCaptchaPassBadge();
   updateActiveFilterCount();
   refreshSavedDot();
   renderEmptyState();
@@ -1668,8 +1920,9 @@ async function init() {
     const meta = await fetchMeta();
     state.meta = meta;
     const cap = meta.capabilities || {};
+    state.captchaRequired = cap.captcha_required !== false;
     $("transferRateLabel").textContent = String(meta.defaults?.transfer_rate_per_km ?? 4);
-    $("coverageMeta").textContent = `${cap.curated_cities} cities · ${Number(cap.railway_stations || 0).toLocaleString("en-IN")} rail stations${cap.remote_geocoding ? " · live map search" : ""}`;
+    $("coverageMeta").textContent = `${Number(cap.railway_stations || 0).toLocaleString("en-IN")} rail stations (main DB) · ${cap.curated_cities} cities${cap.remote_geocoding ? " · live map search" : ""}`;
     $("corridorText").textContent = `${Number(cap.railway_stations || 0).toLocaleString("en-IN")} stations indexed across India`;
 
     // Prompt clearly if server requires APP_CLIENT_TOKEN and browser hasn't saved one yet

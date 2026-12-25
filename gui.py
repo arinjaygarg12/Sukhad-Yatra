@@ -237,6 +237,11 @@ def fetch_routes_from_backend(
     max_trains_total: int = MAX_TRAINS_TOTAL,
     use_mock: bool = False,
     app_token: str = "",
+    origin_station_code: str | None = None,
+    destination_station_code: str | None = None,
+    captcha_id: str | None = None,
+    captcha_answer: str | None = None,
+    captcha_token: str | None = None,
     client: httpx.Client | None = None,
     max_500_attempts: int = BACKEND_MAX_HTTP_500_ATTEMPTS,
     retry_delays: tuple[float, ...] = BACKEND_RETRY_BACKOFF_SECONDS,
@@ -248,9 +253,13 @@ def fetch_routes_from_backend(
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if app_token.strip():
         headers["X-App-Token"] = app_token.strip()
+    if captcha_token and captcha_token.strip():
+        headers["X-Captcha-Token"] = captcha_token.strip()
     payload: dict[str, object] = {
         "origin_city": origin_city,
         "destination_city": destination_city,
+        "origin_station_code": origin_station_code,
+        "destination_station_code": destination_station_code,
         "travel_date": travel_date.isoformat(),
         "origin_radius_km": origin_radius_km,
         "dest_radius_km": dest_radius_km,
@@ -263,6 +272,8 @@ def fetch_routes_from_backend(
         "max_rail_pairs": max_rail_pairs,
         "max_trains_total": max_trains_total,
         "use_mock": use_mock,
+        "captcha_id": captcha_id,
+        "captcha_answer": captcha_answer,
     }
     try:
         resp = _post_optimize_with_500_retry(

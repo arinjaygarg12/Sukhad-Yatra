@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import re
 import threading
 from pathlib import Path
 from typing import Protocol
@@ -10,7 +11,9 @@ from typing import Protocol
 from config import CITIES_CSV_PATH, HUBS_CSV_PATH, RAILWAYS_DB_PATH
 from models import CityLocation, CitySearchResult, Hub
 from providers.geocoder import IndiaGeocoder
-from providers.railway_db import LocalRailwayCatalog
+from providers.railway_db import LocalRailwayCatalog, normalize_search_text
+
+_STATION_SUFFIX_CODE_RE = re.compile(r"^(.*?)\s*\(([A-Za-z0-9]{1,10})\)\s*$")
 
 
 class HubProvider(Protocol):
@@ -179,87 +182,138 @@ class CSVHubProvider:
         # Strong exact/prefix matches beat traffic count; within same bucket prefer busy cities
         return (rank, curated_bonus, -train_count, n_low)
 
+    def get_station_hub(self, code: str) -> Hub | None:
+        """Return a Hub for any exact station code present in railways.db."""
+        return self._catalog.find_station_hub(code)
+
+    def search_stations(
+        self,
+        query: str,
+        limit: int = 12,
+    ) -> list[CitySearchResult]:
+        """Search stations directly from railways.db."""
+        return self._catalog.search_stations(query, limit=limit)
+
     def search_cities(
         self,
         query: str,
         limit: int = 12,
         include_remote: str = "auto",
+        mode: str = "all",
     ) -> list[CitySearchResult]:
-        """Search curated cities, 8,100+ railways.db stations, and optionally live OSM geocoding.
+        """Search railways.db stations first, optionally supplemented by cities & OSM geocoding.
 
+        mode:
+          - "stations": railways.db stations only (no curated-city-only or OSM entries)
+          - "all": railways.db stations first, then unmatched curated cities & live OSM fallback
         include_remote:
           - "auto": call live OSM geocoder only when local strong matches < 5 and len(query) >= 3
           - "always": always supplement with live OSM geocoder when len(query) >= 2
-          - "never": local CSV + railways.db only
+          - "never": local railways.db + CSV only
         """
-        needle = " ".join(query.strip().lower().split())
         cap = max(1, min(40, int(limit)))
-        cities = self.load_cities()
+        if mode == "stations":
+            return self.search_stations(query, limit=cap)
 
-        scored: list[tuple[tuple[int, int, int, str], CitySearchResult]] = []
+        needle = " ".join(query.strip().lower().split())
+        needle_norm = normalize_search_text(query)
+        local_results: list[CitySearchResult] = []
         seen_names: set[str] = set()
         seen_codes: set[str] = set()
 
-        for city in cities:
-            score = self._score_text_match(
-                needle,
-                city.name,
-                aliases=city.aliases,
-                train_count=9999 if not needle else 250,
-                is_curated=True,
-            )
-            if score is None:
-                continue
-            item = CitySearchResult(
-                name=city.name,
-                state=city.state,
-                latitude=round(city.latitude, 5),
-                longitude=round(city.longitude, 5),
-                source="city",
-                aliases=city.aliases,
-            )
-            scored.append((score, item))
-            seen_names.add(f"{city.name.lower()}|{city.state.lower()}")
-
-        if needle and self._catalog.is_available():
-            for st in self._catalog.load_station_directory(min_trains=1):
-                score = self._score_text_match(
-                    needle,
-                    st.name,
-                    code=st.code,
-                    train_count=st.train_count,
-                    is_curated=False,
-                )
-                if score is None:
+        # 1. Primary source: search directly across all 8,143 stations in railways.db
+        if self._catalog.is_available():
+            db_matches = self._catalog.search_stations(query, limit=cap)
+            for st in db_matches:
+                key = f"{normalize_search_text(st.name)}|{normalize_search_text(st.state)}"
+                if key in seen_names or (st.code and st.code in seen_codes):
                     continue
-                dedupe_key = f"{st.name.lower()}|{st.state.lower()}"
-                if dedupe_key in seen_names or (st.code and st.code in seen_codes):
-                    continue
-                scored.append((score, st))
-                seen_names.add(dedupe_key)
+                local_results.append(st)
+                seen_names.add(key)
                 if st.code:
                     seen_codes.add(st.code)
 
-        scored.sort(key=lambda pair: pair[0])
-        local_results = [item for _, item in scored[:cap]]
+        # 2. Supplement with curated cities/aliases not already covered by station matches
+        # (ensures airport-only / hill-station cities like Leh, Gangtok, Shillong, Port Blair appear)
+        if needle and len(local_results) < cap:
+            city_scored: list[tuple[tuple[int, int, str], CitySearchResult]] = []
+            for city in self.load_cities():
+                score = self._score_text_match(
+                    needle_norm or needle,
+                    city.name,
+                    aliases=city.aliases,
+                    train_count=250,
+                    is_curated=True,
+                )
+                if score is None:
+                    continue
+                c_norm = normalize_search_text(city.name)
+                if any(
+                    normalize_search_text(ex.name) == c_norm
+                    or c_norm in [normalize_search_text(a) for a in ex.aliases]
+                    for ex in local_results
+                ):
+                    continue
+                dedupe_key = f"{c_norm}|{normalize_search_text(city.state)}"
+                if dedupe_key in seen_names:
+                    continue
+                city_scored.append(
+                    (
+                        (score[0], score[2], score[3]),
+                        CitySearchResult(
+                            name=city.name,
+                            state=city.state,
+                            latitude=round(city.latitude, 5),
+                            longitude=round(city.longitude, 5),
+                            source="city",
+                            aliases=city.aliases,
+                        ),
+                    )
+                )
+                seen_names.add(dedupe_key)
+            city_scored.sort(key=lambda pair: pair[0])
+            for _, item in city_scored:
+                local_results.append(item)
+                if len(local_results) >= cap:
+                    break
+        elif not needle and len(local_results) < cap:
+            # Fallback if railways.db is absent in a stripped test environment
+            for city in self.load_cities():
+                local_results.append(
+                    CitySearchResult(
+                        name=city.name,
+                        state=city.state,
+                        latitude=round(city.latitude, 5),
+                        longitude=round(city.longitude, 5),
+                        source="city",
+                        aliases=city.aliases,
+                    )
+                )
+                if len(local_results) >= cap:
+                    break
 
         should_call_remote = False
         if self._geocoder.enabled and needle:
             if include_remote == "always" and len(needle) >= 2:
                 should_call_remote = True
             elif include_remote == "auto" and len(needle) >= 3:
-                strong_local = sum(1 for sc, _ in scored[:cap] if sc[0] <= 1)
+                strong_local = sum(
+                    1
+                    for r in local_results
+                    if normalize_search_text(r.name).startswith(needle_norm)
+                    or (r.code or "").lower() == needle_norm
+                    or any(normalize_search_text(a).startswith(needle_norm) for a in r.aliases)
+                )
                 should_call_remote = strong_local < 5
 
         if should_call_remote:
             remote_matches = self._geocoder.search_places(query, limit=min(8, cap))
             for r in remote_matches:
-                key = f"{r.name.lower()}|{r.state.lower()}"
-                # Skip duplicates sitting within ~5km of an already-listed city name
+                key = f"{normalize_search_text(r.name)}|{normalize_search_text(r.state)}"
                 if key in seen_names:
                     continue
                 if any(
-                    ex.name.lower() == r.name.lower()
+                    normalize_search_text(ex.name) == normalize_search_text(r.name)
                     and abs(ex.latitude - r.latitude) < 0.08
                     and abs(ex.longitude - r.longitude) < 0.08
                     for ex in local_results
@@ -272,27 +326,82 @@ class CSVHubProvider:
 
         return local_results[:cap]
 
-    def resolve_city(self, query: str) -> CityLocation:
-        """Resolve city name, alias, station code/name, or live OSM geocoded Indian place."""
+    def resolve_city(self, query: str, station_code: str | None = None) -> CityLocation:
+        """Resolve station code, 'Name (CODE)', station name, city/alias, or OSM place."""
         cleaned = " ".join(query.strip().split())
+        explicit_code = (station_code or "").strip().upper()
+
+        # Extract optional trailing station code e.g. "Kanpur Central (CNB)"
+        paren_match = _STATION_SUFFIX_CODE_RE.match(cleaned)
+        if paren_match:
+            if not explicit_code:
+                explicit_code = paren_match.group(2).upper()
+            cleaned = paren_match.group(1).strip()
+
+        # 0. Explicit station code selected from autocomplete always wins
+        if explicit_code and self._catalog.is_available():
+            st_exact = self._catalog.get_station_by_code(explicit_code)
+            if st_exact is not None:
+                return CityLocation(
+                    name=st_exact.name,
+                    state=st_exact.state,
+                    latitude=st_exact.latitude,
+                    longitude=st_exact.longitude,
+                    aliases=[st_exact.code] if st_exact.code else [],
+                )
+
         needle = cleaned.lower()
+        needle_norm = normalize_search_text(cleaned)
         if not needle:
-            raise ValueError("City name cannot be empty.")
+            raise ValueError("City or station name cannot be empty.")
 
         self.load_cities()
         exact_map = self._city_lookup_exact or {}
 
-        # 1. Exact curated city or alias match
+        # 1. Exact curated city or alias match (preserves established city centroids)
         if needle in exact_map:
             return exact_map[needle]
 
-        # 2. Previously geocoded remote match in session memory
+        # 2. Exact match in 8,143 railways.db stations (by station code or exact name/alias)
+        # Takes priority over partial curated-city prefix matches (e.g. 'Panipat' vs 'Panaji')
+        if self._catalog.is_available():
+            st_by_code = self._catalog.get_station_by_code(cleaned.upper())
+            if st_by_code is not None:
+                return CityLocation(
+                    name=st_by_code.name,
+                    state=st_by_code.state,
+                    latitude=st_by_code.latitude,
+                    longitude=st_by_code.longitude,
+                    aliases=[st_by_code.code] if st_by_code.code else [],
+                )
+            exact_station_hits = [
+                st
+                for st in self._catalog.load_station_directory(min_trains=1)
+                if normalize_search_text(st.name) == needle_norm
+                or normalize_search_text(st.name) == f"{needle_norm} jn"
+                or normalize_search_text(st.name) == f"{needle_norm} railway station"
+                or needle_norm in [normalize_search_text(a) for a in st.aliases]
+            ]
+            if exact_station_hits:
+                exact_station_hits.sort(
+                    key=lambda s: (0 if normalize_search_text(s.name) == needle_norm else 1, -s.train_count)
+                )
+                top = exact_station_hits[0]
+                return CityLocation(
+                    name=top.name,
+                    state=top.state,
+                    latitude=top.latitude,
+                    longitude=top.longitude,
+                    aliases=[top.code] if top.code else [],
+                )
+
+        # 3. Previously geocoded remote match in session memory
         with self._lock:
             cached_remote = self._resolved_remote_cache.get(needle)
         if cached_remote is not None:
             return cached_remote
 
-        # 3. Single curated prefix match (preserves existing UX e.g. 'beng' -> 'Bengaluru')
+        # 4. Single curated prefix match (preserves existing UX e.g. 'beng' -> 'Bengaluru')
         cities = self._cities_cache or []
         curated_prefix = [
             city
@@ -305,40 +414,25 @@ class CSVHubProvider:
         if len(curated_prefix) == 1:
             return curated_prefix[0]
 
-        # 4. Exact match in 8,100+ railways.db stations (by station code or station name)
-        if self._catalog.is_available():
-            st_by_code = self._catalog.get_station_by_code(cleaned.upper())
-            if st_by_code is not None and len(curated_prefix) == 0:
+        # 5. Best prefix/multi-token match in railways.db stations
+        if self._catalog.is_available() and len(curated_prefix) == 0:
+            db_hits = [
+                st
+                for st in self._catalog.search_stations(cleaned, limit=5)
+                if normalize_search_text(st.name).startswith(f"{needle_norm} ")
+                or normalize_search_text(st.name).startswith(needle_norm)
+            ]
+            if db_hits:
+                top = db_hits[0]
                 return CityLocation(
-                    name=st_by_code.name,
-                    state=st_by_code.state,
-                    latitude=st_by_code.latitude,
-                    longitude=st_by_code.longitude,
-                    aliases=[st_by_code.code] if st_by_code.code else [],
+                    name=top.name,
+                    state=top.state,
+                    latitude=top.latitude,
+                    longitude=top.longitude,
+                    aliases=[top.code] if top.code else [],
                 )
-            if len(curated_prefix) == 0:
-                station_hits = [
-                    st
-                    for st in self._catalog.load_station_directory(min_trains=1)
-                    if st.name.lower() == needle
-                    or st.name.lower() == f"{needle} jn"
-                    or st.name.lower() == f"{needle} railway station"
-                    or st.name.lower().startswith(f"{needle} ")
-                ]
-                if station_hits:
-                    station_hits.sort(
-                        key=lambda s: (0 if s.name.lower() == needle else 1, -s.train_count)
-                    )
-                    top = station_hits[0]
-                    return CityLocation(
-                        name=top.name,
-                        state=top.state,
-                        latitude=top.latitude,
-                        longitude=top.longitude,
-                        aliases=[top.code] if top.code else [],
-                    )
 
-        # 5. Live external geocoding (Photon + Nominatim, restricted to India & cached 30d)
+        # 6. Live external geocoding (Photon + Nominatim, restricted to India & cached 30d)
         if len(curated_prefix) == 0 and self._geocoder.enabled and len(needle) >= 2:
             remote = self._geocoder.geocode_city(cleaned)
             if remote is not None:
@@ -351,5 +445,5 @@ class CSVHubProvider:
             raise ValueError(f"Ambiguous city {query!r}; did you mean one of: {names}?")
 
         raise ValueError(
-            f"Unknown city {query!r}. Try searching from autocomplete across India's 8,000+ stations & cities."
+            f"Unknown station or city {query!r}. Pick a station from autocomplete across India's 8,100+ railway stations."
         )

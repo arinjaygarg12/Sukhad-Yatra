@@ -14,6 +14,7 @@ from config import (
     GEOCODE_CACHE_TTL_SECONDS,
     NOMINATIM_BASE_URL,
     PHOTON_BASE_URL,
+    is_safe_http_url,
 )
 from models import CityLocation, CitySearchResult
 from providers.cache import DiskResponseCache
@@ -204,24 +205,25 @@ class IndiaGeocoder:
         results: list[CitySearchResult] = []
 
         # 1. Photon (OSM-based, designed for fast typeahead autocomplete)
-        try:
-            resp = client.get(
-                f"{self.photon_base_url}/api/",
-                params={
-                    "q": cleaned,
-                    "limit": min(15, cap * 2),
-                    "lang": "en",
-                    "bbox": f"{INDIA_LON_MIN},{INDIA_LAT_MIN},{INDIA_LON_MAX},{INDIA_LAT_MAX}",
-                },
-                timeout=self.timeout_seconds,
-            )
-            if resp.status_code == 200:
-                results = self._parse_photon_features(resp.json(), cap)
-        except Exception as exc:
-            logger.debug("Photon geocoding failed for %r: %s", cleaned, exc)
+        if is_safe_http_url(self.photon_base_url):
+            try:
+                resp = client.get(
+                    f"{self.photon_base_url}/api/",
+                    params={
+                        "q": cleaned,
+                        "limit": min(15, cap * 2),
+                        "lang": "en",
+                        "bbox": f"{INDIA_LON_MIN},{INDIA_LAT_MIN},{INDIA_LON_MAX},{INDIA_LAT_MAX}",
+                    },
+                    timeout=self.timeout_seconds,
+                )
+                if resp.status_code == 200:
+                    results = self._parse_photon_features(resp.json(), cap)
+            except Exception as exc:
+                logger.debug("Photon geocoding failed for %r: %s", cleaned, exc)
 
         # 2. Nominatim fallback when Photon returns nothing or is unreachable
-        if not results:
+        if not results and is_safe_http_url(self.nominatim_base_url):
             try:
                 self._throttle_nominatim()
                 resp = client.get(

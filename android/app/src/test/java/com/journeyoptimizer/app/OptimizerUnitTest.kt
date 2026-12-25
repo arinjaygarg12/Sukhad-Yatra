@@ -29,14 +29,33 @@ class OptimizerUnitTest {
     fun viableAvailabilityEnforcesWlCaps() {
         assertFalse(OptimizerEngine.isViableAvailability(AvailabilityStatus.regret()))
         assertTrue(OptimizerEngine.isViableAvailability(AvailabilityStatus.available(5)))
-        assertTrue(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(60, AvailabilityType.GNWL)))
-        assertFalse(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(61, AvailabilityType.GNWL)))
-        assertTrue(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(29, AvailabilityType.RLWL)))
-        assertFalse(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(30, AvailabilityType.RLWL)))
-        assertTrue(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(22, AvailabilityType.PQWL)))
-        assertFalse(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(23, AvailabilityType.PQWL)))
-        assertTrue(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(14, AvailabilityType.TQWL)))
-        assertFalse(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(15, AvailabilityType.TQWL)))
+        assertTrue(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(40, AvailabilityType.GNWL)))
+        assertFalse(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(41, AvailabilityType.GNWL)))
+        assertTrue(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(19, AvailabilityType.RLWL)))
+        assertFalse(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(20, AvailabilityType.RLWL)))
+        assertTrue(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(14, AvailabilityType.PQWL)))
+        assertFalse(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(15, AvailabilityType.PQWL)))
+        assertTrue(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(9, AvailabilityType.TQWL)))
+        assertFalse(OptimizerEngine.isViableAvailability(AvailabilityStatus.waitlist(10, AvailabilityType.TQWL)))
+    }
+
+    @Test
+    fun securityUrlChecksRejectUnsafeSchemes() {
+        assertTrue(SecurityUtils.isSafeApiUrl("https://api.example.com"))
+        assertTrue(SecurityUtils.isSafeApiUrl("http://10.0.2.2:8000"))
+        assertTrue(SecurityUtils.isSafeApiUrl("http://localhost:8000"))
+        assertFalse(SecurityUtils.isSafeApiUrl("http://example.com"))
+        assertFalse(SecurityUtils.isSafeApiUrl("javascript:alert(1)"))
+        assertFalse(SecurityUtils.isSafeApiUrl("file:///etc/passwd"))
+        assertTrue(AppUpdater.isSafeHttpsUrl("https://github.com/org/repo/releases"))
+        assertFalse(AppUpdater.isSafeHttpsUrl("http://github.com/org/repo/releases"))
+    }
+
+    @Test
+    fun stationSearchHelpersNormalizeAndMatchTypos() {
+        assertEquals("pt dd upadhyaya jn", AssetCatalog.normalizeSearchText("PT. DD Upadhyaya-Jn"))
+        assertTrue(AssetCatalog.similarityRatio("lucnow", "lucknow") >= 0.72)
+        assertTrue(AssetCatalog.similarityRatio("darbanga", "darbhanga") >= 0.72)
     }
 
     @Test

@@ -28,7 +28,7 @@ from providers import (
     CSVHubProvider,
     DiskResponseCache,
     IgnavFlightProvider,
-    LiveRailTrainProvider,
+    IrctcDevTrainProvider as LiveRailTrainProvider,
     LocalRailwayCatalog,
     MockFlightProvider,
     MockTrainProvider,
@@ -260,7 +260,7 @@ def test_parse_travel_date_input_formats() -> None:
 
 def test_live_provider_stubs_require_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     """Live provider stubs surface clear errors when credentials are missing."""
-    monkeypatch.delenv("RAIL_API_KEY", raising=False)
+    monkeypatch.delenv("IRCTC_DEV_API_KEY", raising=False)
     monkeypatch.delenv("IGNAV_API_KEY", raising=False)
 
     provider = CSVHubProvider()
@@ -273,7 +273,7 @@ def test_live_provider_stubs_require_credentials(monkeypatch: pytest.MonkeyPatch
     assert isinstance(flight_provider, IgnavFlightProvider)
 
     future_date = date.today() + timedelta(days=5)
-    with pytest.raises(RuntimeError, match="RAIL_API_KEY"):
+    with pytest.raises(RuntimeError, match="IRCTC_DEV_API_KEY"):
         train_provider.search_trains(rail_hubs["CDG"], rail_hubs["LKO"], future_date)
     with pytest.raises(RuntimeError, match="IGNAV_API_KEY"):
         flight_provider.search_flights(flight_hubs["IXC"], flight_hubs["LKO"], future_date)
@@ -751,11 +751,11 @@ def test_live_mode_errors_clearly_when_both_keys_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """optimize_routes raises a clear RuntimeError if live mode has zero API keys."""
-    monkeypatch.delenv("RAIL_API_KEY", raising=False)
+    monkeypatch.delenv("IRCTC_DEV_API_KEY", raising=False)
     monkeypatch.delenv("IGNAV_API_KEY", raising=False)
     monkeypatch.setenv("USE_MOCK_PROVIDERS", "false")
 
-    with pytest.raises(RuntimeError, match="RAIL_API_KEY"):
+    with pytest.raises(RuntimeError, match="IRCTC_DEV_API_KEY"):
         optimize_routes(travel_date=date.today() + timedelta(days=5))
 
 

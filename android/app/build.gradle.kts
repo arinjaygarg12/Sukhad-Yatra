@@ -9,7 +9,7 @@ val syncJourneyAssets = tasks.register("syncJourneyAssets") {
 
     doLast {
         targetAssetsDir.mkdirs()
-        listOf("data/india_cities.csv", "data/india_hubs.csv", "data/corridor_counts.json").forEach { rel ->
+        listOf("data/india_cities.csv", "data/india_hubs.csv", "data/india_stations.csv", "data/corridor_counts.json").forEach { rel ->
             val src = File(repoRoot, rel)
             if (src.exists()) {
                 src.copyTo(File(targetAssetsDir, src.name), overwrite = true)

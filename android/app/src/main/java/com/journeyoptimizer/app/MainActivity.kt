@@ -53,6 +53,7 @@ import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -172,15 +173,21 @@ private fun atlasPalette(dark: Boolean) = if (dark) {
     )
 }
 
-private data class PopularCorridor(val from: String, val to: String, val note: String)
+private data class PopularCorridor(
+    val from: String,
+    val fromCode: String,
+    val to: String,
+    val toCode: String,
+    val note: String
+)
 
 private val POPULAR_CORRIDORS = listOf(
-    PopularCorridor("Ropar", "Lucknow", "Punjab → UP · Nearby hubs"),
-    PopularCorridor("Delhi", "Varanasi", "Rail + Air corridor"),
-    PopularCorridor("Mumbai", "Pune", "Intercity express rail"),
-    PopularCorridor("Kanpur", "Kota", "Direct + 2-leg hub test"),
-    PopularCorridor("Bengaluru", "Kochi", "South India rail + air"),
-    PopularCorridor("Darbhanga", "Ujjain", "Beyond CSV · 8,100+ stations")
+    PopularCorridor("Rupnagar", "RPAR", "Lucknow", "LKO", "Punjab → UP · Nearby hubs"),
+    PopularCorridor("New Delhi", "NDLS", "Varanasi Jn", "BSB", "Rail + Air corridor"),
+    PopularCorridor("Mumbai CSMT", "CSMT", "Pune Jn", "PUNE", "Intercity express rail"),
+    PopularCorridor("Kanpur Central", "CNB", "Kota Jn", "KOTA", "Direct + 2-leg hub test"),
+    PopularCorridor("KSR Bengaluru", "SBC", "Ernakulam Jn", "ERS", "South India rail + air"),
+    PopularCorridor("Darbhanga Jn", "DBG", "Ujjain Jn", "UJN", "Direct from railways.db")
 )
 
 private val CLASS_PRESETS = mapOf(
@@ -204,7 +211,9 @@ private fun loadJourneyList(context: Context, key: String): List<SavedJourneyIte
                 date = o.optString("date"),
                 mode = o.optString("mode", "rail"),
                 preference = o.optString("preference", "balanced"),
-                bestPrice = if (o.isNull("bestPrice")) null else o.optDouble("bestPrice")
+                bestPrice = if (o.isNull("bestPrice")) null else o.optDouble("bestPrice"),
+                originCode = o.optString("originCode", ""),
+                destCode = o.optString("destCode", "")
             )
         }
     }.getOrDefault(emptyList())
@@ -220,6 +229,8 @@ private fun saveJourneyList(context: Context, key: String, items: List<SavedJour
             put("mode", item.mode)
             put("preference", item.preference)
             if (item.bestPrice != null) put("bestPrice", item.bestPrice) else put("bestPrice", JSONObject.NULL)
+            put("originCode", item.originCode)
+            put("destCode", item.destCode)
         })
     }
     context.getSharedPreferences(HISTORY_PREFS, Context.MODE_PRIVATE).edit().putString(key, arr.toString()).apply()
@@ -236,8 +247,9 @@ private fun nextDayCount(depHhmm: String, durationMin: Int): Int {
 }
 
 private fun openUrlSafe(context: Context, url: String) {
+    if (!AppUpdater.isSafeHttpsUrl(url)) return
     runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.trim())))
     }
 }
 
@@ -354,9 +366,13 @@ private fun SukhadYatraScreen(
     val env = catalog.envConfig
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val appPrefs = remember { context.getSharedPreferences(HISTORY_PREFS, Context.MODE_PRIVATE) }
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var originCity by remember { mutableStateOf(env.defaultOriginCity) }
+    var originCode by remember { mutableStateOf("") }
     var destCity by remember { mutableStateOf(env.defaultDestinationCity) }
+    var destCode by remember { mutableStateOf("") }
+    var stationsOnly by remember { mutableStateOf(appPrefs.getBoolean("stations_only", false)) }
     var dateText by remember { mutableStateOf(LocalDate.now().plusDays(10).toString()) }
     var originRadiusKm by remember { mutableFloatStateOf(env.defaultOriginRadiusKm.toFloat().coerceIn(10f, 250f)) }
     var destRadiusKm by remember { mutableFloatStateOf(env.defaultDestRadiusKm.toFloat().coerceIn(10f, 250f)) }
@@ -367,6 +383,18 @@ private fun SukhadYatraScreen(
     var maxBudgetText by remember { mutableStateOf("") }
     var timeWindow by remember { mutableStateOf(TimeWindowConfig()) }
     var useMock by remember { mutableStateOf(env.useMockProviders) }
+    var customTokenDraft by remember { mutableStateOf(backendClient.getEffectiveToken()) }
+
+    // In-memory CAPTCHA pass (never persisted to disk)
+    var captchaToken by remember { mutableStateOf<String?>(null) }
+    var captchaUsesRemaining by remember { mutableIntStateOf(0) }
+    var localCaptchaVerifiedUses by remember { mutableIntStateOf(0) }
+    var showCaptchaDialog by remember { mutableStateOf(false) }
+    var captchaChallenge by remember { mutableStateOf<CaptchaChallenge?>(null) }
+    var captchaLoading by remember { mutableStateOf(false) }
+    var captchaVerifying by remember { mutableStateOf(false) }
+    var captchaError by remember { mutableStateOf("") }
+    var pendingSearchAfterCaptcha by remember { mutableStateOf(false) }
 
     var showFilters by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
@@ -428,22 +456,29 @@ private fun SukhadYatraScreen(
         if (found != null) availableUpdate = found
     }
 
-    // Live nearby hubs preview for the Atlas Map
-    LaunchedEffect(originCity, destCity, originRadiusKm, destRadiusKm) {
-        delay(280L)
+    // Live nearby hubs preview for the Atlas Map (passes selected station code!)
+    LaunchedEffect(originCity, originCode, destCity, destCode, originRadiusKm, destRadiusKm) {
+        delay(260L)
         val o = originCity.trim()
         val d = destCity.trim()
         if (o.isEmpty() && d.isEmpty()) return@LaunchedEffect
         val fetched = withContext(Dispatchers.IO) {
             if (backendClient.isConfigured()) {
-                backendClient.fetchNearbyHubs(o, d, originRadiusKm.toDouble(), destRadiusKm.toDouble())
+                backendClient.fetchNearbyHubs(
+                    origin = o,
+                    dest = d,
+                    originRadiusKm = originRadiusKm.toDouble(),
+                    destRadiusKm = destRadiusKm.toDouble(),
+                    originCode = originCode,
+                    destCode = destCode
+                )
             } else null
         }
         if (fetched != null) {
             preview = fetched
         } else {
-            val oLoc = runCatching { catalog.resolveCity(o) }.getOrNull()
-            val dLoc = runCatching { catalog.resolveCity(d) }.getOrNull()
+            val oLoc = runCatching { catalog.resolveCity(o, originCode.ifEmpty { null }) }.getOrNull()
+            val dLoc = runCatching { catalog.resolveCity(d, destCode.ifEmpty { null }) }.getOrNull()
             if (oLoc != null || dLoc != null) {
                 val incO = oLoc?.let { loc ->
                     catalog.hubs.map { h -> h.copy(distanceFromOriginKm = ((GeoUtils.haversineKm(loc.latitude to loc.longitude, h.latitude to h.longitude) * 10).toInt() / 10.0)) }
@@ -482,6 +517,32 @@ private fun SukhadYatraScreen(
         }
     }
 
+    fun loadCaptchaChallenge(initialError: String = "") {
+        captchaError = initialError
+        captchaLoading = true
+        val useServerCaptcha = !useMock && backendClient.isConfigured()
+        scope.launch {
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    if (useServerCaptcha) backendClient.fetchCaptchaChallenge()
+                    else LocalCaptchaGenerator.generate()
+                }
+                captchaChallenge = loaded
+            } catch (e: Exception) {
+                captchaChallenge = null
+                captchaError = e.message ?: "Unable to load CAPTCHA challenge."
+            } finally {
+                captchaLoading = false
+            }
+        }
+    }
+
+    fun requestCaptcha(initialError: String = "", resumeSearch: Boolean = true) {
+        pendingSearchAfterCaptcha = resumeSearch
+        showCaptchaDialog = true
+        loadCaptchaChallenge(initialError)
+    }
+
     fun startSearch() {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
@@ -500,7 +561,22 @@ private fun SukhadYatraScreen(
             bookingWindowWarning = "Date ($travelDate) is ${dAhead}d away — checking flights only (beyond 60-day rail ARP)."
         }
 
+        val useBackend = !useMock && backendClient.isConfigured()
+        if (useBackend) {
+            if (captchaToken.isNullOrBlank()) {
+                requestCaptcha(resumeSearch = true)
+                return
+            }
+        } else {
+            if (localCaptchaVerifiedUses <= 0) {
+                requestCaptcha(resumeSearch = true)
+                return
+            }
+            localCaptchaVerifiedUses = (localCaptchaVerifiedUses - 1).coerceAtLeast(0)
+        }
+
         val budget = maxBudgetText.trim().toDoubleOrNull()
+        val exactClasses = selectedClasses.toList().takeIf { it.isNotEmpty() }
         activeJob?.cancel()
         activeJob = scope.launch {
             isSearching = true
@@ -516,7 +592,7 @@ private fun SukhadYatraScreen(
             }
             try {
                 val res = withContext(Dispatchers.IO) {
-                    if (!useMock && backendClient.isConfigured()) {
+                    if (useBackend) {
                         backendClient.optimize(
                             originCityName = originCity,
                             destCityName = destCity,
@@ -531,6 +607,17 @@ private fun SukhadYatraScreen(
                             maxTrainsTotal = env.irctcDevMaxTrainsTotal,
                             useMock = false,
                             timeWindow = timeWindow,
+                            originStationCode = originCode.ifBlank { null },
+                            destStationCode = destCode.ifBlank { null },
+                            preferredClassesOverride = exactClasses,
+                            strictClassesOverride = strictClasses,
+                            captchaToken = captchaToken,
+                            onCaptchaUsesRemaining = { left ->
+                                scope.launch(Dispatchers.Main) {
+                                    captchaUsesRemaining = left
+                                    if (left <= 0) captchaToken = null
+                                }
+                            },
                             onRetry = { next, total ->
                                 scope.launch(Dispatchers.Main) {
                                     statusText = "Waking server… retrying ($next/$total)"
@@ -554,7 +641,11 @@ private fun SukhadYatraScreen(
                             useMock = useMock,
                             maxRailPairs = env.maxRailPairs,
                             maxTrainsTotal = env.irctcDevMaxTrainsTotal,
-                            timeWindow = timeWindow
+                            timeWindow = timeWindow,
+                            originStationCode = originCode.ifBlank { null },
+                            destStationCode = destCode.ifBlank { null },
+                            preferredClassesOverride = exactClasses,
+                            strictClassesOverride = strictClasses
                         )
                     }
                 }
@@ -565,12 +656,25 @@ private fun SukhadYatraScreen(
                 activeTab = "routes"
                 statusText = ""
                 if (res.routes.isNotEmpty()) showSearchDock = false
-                val entry = SavedJourneyItem(res.originCity.name, res.destCity.name, dateText, modeChoice, preference.id, res.routes.firstOrNull()?.totalCostInr)
+                val entry = SavedJourneyItem(
+                    res.originCity.name,
+                    res.destCity.name,
+                    dateText,
+                    modeChoice,
+                    preference.id,
+                    res.routes.firstOrNull()?.totalCostInr,
+                    originCode = originCode,
+                    destCode = destCode
+                )
                 val nextRecent = listOf(entry) + recentJourneys.filterNot { it.origin == entry.origin && it.dest == entry.dest && it.date == entry.date }
                 recentJourneys = nextRecent.take(8)
                 saveJourneyList(context, "recent", recentJourneys)
             } catch (_: CancellationException) {
                 statusText = "Search cancelled."
+            } catch (sig: CaptchaRequiredSignal) {
+                captchaToken = null
+                captchaUsesRemaining = 0
+                requestCaptcha(initialError = sig.message ?: "Please complete CAPTCHA verification.", resumeSearch = true)
             } catch (e: Exception) {
                 statusIsError = true
                 statusText = e.message ?: "Search failed."
@@ -580,8 +684,18 @@ private fun SukhadYatraScreen(
         }
     }
 
-    fun applyQuick(from: String, to: String, dStr: String = dateText, m: String = "all", pref: PreferenceMode = preference) {
-        originCity = from; destCity = to; dateText = dStr; modeChoice = m; preference = pref
+    fun applyQuick(
+        from: String,
+        to: String,
+        dStr: String = dateText,
+        m: String = "all",
+        pref: PreferenceMode = preference,
+        fromCode: String = "",
+        toCode: String = ""
+    ) {
+        originCity = from; originCode = fromCode
+        destCity = to; destCode = toCode
+        dateText = dStr; modeChoice = m; preference = pref
         startSearch()
     }
 
@@ -717,20 +831,28 @@ private fun SukhadYatraScreen(
                     tonalElevation = 1.dp
                 ) {
                     Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        // From / Swap / To
+                        // From / Swap / To (Station Search directly from main database)
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             SmartCityAutocomplete(
                                 label = "From",
                                 dotColor = p.origin,
                                 value = originCity,
-                                onValueChange = { originCity = it },
+                                selectedCode = originCode,
+                                onValueChange = { text, code ->
+                                    originCity = text
+                                    originCode = code
+                                },
+                                stationsOnly = stationsOnly,
                                 catalog = catalog,
                                 backendClient = backendClient,
                                 p = p,
                                 modifier = Modifier.weight(1f)
                             )
                             Surface(
-                                onClick = { val tmp = originCity; originCity = destCity; destCity = tmp },
+                                onClick = {
+                                    val tmp = originCity; originCity = destCity; destCity = tmp
+                                    val tmpC = originCode; originCode = destCode; destCode = tmpC
+                                },
                                 shape = RoundedCornerShape(10.dp),
                                 color = p.subtle,
                                 border = BorderStroke(1.dp, p.border),
@@ -744,7 +866,12 @@ private fun SukhadYatraScreen(
                                 label = "To",
                                 dotColor = p.dest,
                                 value = destCity,
-                                onValueChange = { destCity = it },
+                                selectedCode = destCode,
+                                onValueChange = { text, code ->
+                                    destCity = text
+                                    destCode = code
+                                },
+                                stationsOnly = stationsOnly,
                                 catalog = catalog,
                                 backendClient = backendClient,
                                 p = p,
@@ -1020,7 +1147,7 @@ private fun SukhadYatraScreen(
 
             Spacer(Modifier.height(5.dp))
 
-            // Tab Switcher: Routes | Map | Compare
+            // Tab Switcher: Routes | Map | Hubs | Compare
             val hubsTotal = if (currentResult != null) {
                 currentResult!!.includedOriginHubs.size + currentResult!!.includedDestHubs.size
             } else {
@@ -1038,6 +1165,7 @@ private fun SukhadYatraScreen(
                 listOf(
                     "routes" to "Routes (${allRoutes.size})",
                     "map" to "Map",
+                    "hubs" to "Hubs ($hubsTotal)",
                     "compare" to "Compare"
                 ).forEach { (id, lbl) ->
                     val active = activeTab == id
@@ -1082,7 +1210,7 @@ private fun SukhadYatraScreen(
                     val corrText = when {
                         currentResult != null -> "${currentResult!!.originCity.name} → ${currentResult!!.destCity.name} · ${allRoutes.size} routes"
                         preview?.corridorKm != null -> "${preview?.origin?.name.orEmpty()} → ${preview?.dest?.name.orEmpty()} · ${preview?.corridorKm} km · $hubsTotal hubs"
-                        else -> "Pan-India Atlas · 8,100+ stations"
+                        else -> "Pan-India Atlas · ${if (catalog.stationCount > 0) "%,d".format(catalog.stationCount) else "8,100+"} stations"
                     }
                     IndiaAtlasMapCard(
                         origin = mapOrigin,
@@ -1098,6 +1226,17 @@ private fun SukhadYatraScreen(
                         corridorText = corrText,
                         isDarkTheme = isDarkTheme,
                         modifier = Modifier.fillMaxSize().padding(bottom = 10.dp)
+                    )
+                }
+
+                "hubs" -> {
+                    HubsInspectorView(
+                        result = currentResult,
+                        preview = preview,
+                        originRadiusKm = originRadiusKm.toInt(),
+                        destRadiusKm = destRadiusKm.toInt(),
+                        ratePerKm = env.firstMileRatePerKm,
+                        p = p
                     )
                 }
 
@@ -1156,11 +1295,12 @@ private fun SukhadYatraScreen(
                             item {
                                 EmptyAtlasHome(
                                     recent = recentJourneys,
+                                    stationCount = catalog.stationCount,
                                     ratePerKm = env.firstMileRatePerKm.toInt(),
                                     p = p,
-                                    onPickCorridor = { f, t -> applyQuick(f, t) },
+                                    onPickCorridor = { c -> applyQuick(c.from, c.to, fromCode = c.fromCode, toCode = c.toCode) },
                                     onPickRecent = { item ->
-                                        applyQuick(item.origin, item.dest, item.date, item.mode, PreferenceMode.fromId(item.preference))
+                                        applyQuick(item.origin, item.dest, item.date, item.mode, PreferenceMode.fromId(item.preference), item.originCode, item.destCode)
                                     }
                                 )
                             }
@@ -1368,7 +1508,7 @@ private fun SukhadYatraScreen(
                                         scope.launch { snackbarHostState.showSnackbar("Itinerary copied") }
                                     },
                                     onSave = {
-                                        val entry = SavedJourneyItem(currentResult!!.originCity.name, currentResult!!.destCity.name, dateText, modeChoice, preference.id, route.totalCostInr)
+                                        val entry = SavedJourneyItem(currentResult!!.originCity.name, currentResult!!.destCity.name, dateText, modeChoice, preference.id, route.totalCostInr, originCode, destCode)
                                         val updated = listOf(entry) + savedJourneys.filterNot { it.origin == entry.origin && it.dest == entry.dest }
                                         savedJourneys = updated.take(12)
                                         saveJourneyList(context, "saved", savedJourneys)
@@ -1384,7 +1524,7 @@ private fun SukhadYatraScreen(
         }
     }
 
-    // Settings Dialog (Demo mode + Clear History)
+    // Settings Dialog (Demo mode + Stations-only + App token + Clear History)
     if (showSettings) {
         AlertDialog(
             onDismissRequest = { showSettings = false },
@@ -1397,6 +1537,31 @@ private fun SukhadYatraScreen(
                             Text("Explore routes without API credits", fontSize = 11.sp, color = p.muted)
                         }
                         Switch(checked = useMock, onCheckedChange = { useMock = it })
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Railway Stations Only (Main DB)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("Search strictly across ${"%,d".format(catalog.stationCount)} indexed stations", fontSize = 11.sp, color = p.muted)
+                        }
+                        Switch(checked = stationsOnly, onCheckedChange = {
+                            stationsOnly = it
+                            appPrefs.edit().putBoolean("stations_only", it).apply()
+                        })
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Backend App Token (optional)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        OutlinedTextField(
+                            value = customTokenDraft,
+                            onValueChange = {
+                                customTokenDraft = it
+                                backendClient.setCustomToken(it)
+                            },
+                            placeholder = { Text("Leave blank for open server") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                     TextButton(
                         onClick = {
@@ -1413,6 +1578,73 @@ private fun SukhadYatraScreen(
         )
     }
 
+    if (showCaptchaDialog) {
+        CaptchaVerifyDialog(
+            challenge = captchaChallenge,
+            isLoading = captchaLoading,
+            isVerifying = captchaVerifying,
+            errorText = captchaError,
+            accentColor = p.accent,
+            accentFgColor = p.accentFg,
+            mutedColor = p.muted,
+            errorBg = p.regBg,
+            errorFg = p.regFg,
+            borderColor = p.border,
+            onRefresh = { loadCaptchaChallenge() },
+            onSubmit = { ans ->
+                val ch = captchaChallenge ?: return@CaptchaVerifyDialog
+                captchaVerifying = true
+                captchaError = ""
+                scope.launch {
+                    try {
+                        if (ch.isLocal) {
+                            if (ans.equals(ch.localCode, ignoreCase = true)) {
+                                localCaptchaVerifiedUses = 5
+                                captchaChallenge = null
+                                showCaptchaDialog = false
+                                snackbarHostState.showSnackbar("Verified · 5 searches unlocked")
+                                if (pendingSearchAfterCaptcha) {
+                                    pendingSearchAfterCaptcha = false
+                                    startSearch()
+                                }
+                            } else {
+                                loadCaptchaChallenge("Incorrect code. Please try the new challenge.")
+                            }
+                        } else {
+                            val verified = withContext(Dispatchers.IO) {
+                                backendClient.verifyCaptchaChallenge(ch.captchaId, ans)
+                            }
+                            captchaToken = verified.captchaToken
+                            captchaUsesRemaining = verified.usesRemaining
+                            captchaChallenge = null
+                            showCaptchaDialog = false
+                            snackbarHostState.showSnackbar("Verified · ${verified.usesRemaining} searches unlocked")
+                            if (pendingSearchAfterCaptcha) {
+                                pendingSearchAfterCaptcha = false
+                                startSearch()
+                            }
+                        }
+                    } catch (sig: CaptchaRequiredSignal) {
+                        val msg = sig.message ?: "Incorrect CAPTCHA."
+                        if ("new challenge" in msg.lowercase() || "expired" in msg.lowercase() || "not found" in msg.lowercase()) {
+                            loadCaptchaChallenge(msg)
+                        } else {
+                            captchaError = msg
+                        }
+                    } catch (e: Exception) {
+                        captchaError = e.message ?: "Verification failed."
+                    } finally {
+                        captchaVerifying = false
+                    }
+                }
+            },
+            onDismiss = {
+                showCaptchaDialog = false
+                pendingSearchAfterCaptcha = false
+            }
+        )
+    }
+
     // Saved & Recent Dialog
     if (showSaved) {
         AlertDialog(
@@ -1424,7 +1656,7 @@ private fun SukhadYatraScreen(
                     if (savedJourneys.isEmpty()) Text("No saved corridors yet.", fontSize = 12.sp, color = p.muted)
                     savedJourneys.forEach { item ->
                         Surface(
-                            onClick = { showSaved = false; applyQuick(item.origin, item.dest, item.date, item.mode, PreferenceMode.fromId(item.preference)) },
+                            onClick = { showSaved = false; applyQuick(item.origin, item.dest, item.date, item.mode, PreferenceMode.fromId(item.preference), item.originCode, item.destCode) },
                             shape = RoundedCornerShape(10.dp),
                             color = p.subtle
                         ) {
@@ -1439,7 +1671,7 @@ private fun SukhadYatraScreen(
                     if (recentJourneys.isEmpty()) Text("No recent searches yet.", fontSize = 12.sp, color = p.muted)
                     recentJourneys.forEach { item ->
                         Surface(
-                            onClick = { showSaved = false; applyQuick(item.origin, item.dest, item.date, item.mode, PreferenceMode.fromId(item.preference)) },
+                            onClick = { showSaved = false; applyQuick(item.origin, item.dest, item.date, item.mode, PreferenceMode.fromId(item.preference), item.originCode, item.destCode) },
                             shape = RoundedCornerShape(10.dp),
                             color = p.subtle
                         ) {
@@ -1549,11 +1781,13 @@ private fun KpiMini(label: String, value: String, sub: String, p: AtlasPalette, 
 @Composable
 private fun EmptyAtlasHome(
     recent: List<SavedJourneyItem>,
+    stationCount: Int,
     ratePerKm: Int,
     p: AtlasPalette,
-    onPickCorridor: (String, String) -> Unit,
+    onPickCorridor: (PopularCorridor) -> Unit,
     onPickRecent: (SavedJourneyItem) -> Unit
 ) {
+    val countLabel = if (stationCount > 0) "%,d".format(stationCount) else "8,100+"
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = p.elevated,
@@ -1563,7 +1797,7 @@ private fun EmptyAtlasHome(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Search anywhere across India", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = p.text)
             Text(
-                "Search curated cities, 8,100+ Indian Railways stations, or live OpenStreetMap places. Compares door-to-door time, total cost (incl. ₹$ratePerKm/km local transfer), and waitlist odds.",
+                "Search $countLabel Indian Railways stations directly from the main database (plus city aliases & live OpenStreetMap places). Compares door-to-door time, total cost (incl. ₹$ratePerKm/km local transfer), and waitlist odds.",
                 fontSize = 12.5.sp,
                 color = p.muted
             )
@@ -1572,7 +1806,7 @@ private fun EmptyAtlasHome(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { c ->
                         Surface(
-                            onClick = { onPickCorridor(c.from, c.to) },
+                            onClick = { onPickCorridor(c) },
                             shape = RoundedCornerShape(12.dp),
                             color = p.bg,
                             border = BorderStroke(1.dp, p.border),
@@ -1810,7 +2044,8 @@ private fun AtlasRouteCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (isFlight) {
                             Text("Check fares ↗", fontSize = 11.sp, color = p.muted, modifier = Modifier.clickable {
-                                onOpenUrl("https://www.google.com/travel/flights?q=Flights+to+${route.destHub.code}+from+${route.originHub.code}+on+$travelDate")
+                                val fq = URLEncoder.encode("Flights to ${route.destHub.code} from ${route.originHub.code} on $travelDate", "UTF-8")
+                                onOpenUrl("https://www.google.com/travel/flights?q=$fq")
                             })
                         } else {
                             Text("IRCTC ↗", fontSize = 11.sp, color = p.muted, modifier = Modifier.clickable { onOpenUrl("https://www.irctc.co.in/nget/train-search") })
@@ -1995,7 +2230,9 @@ private fun SmartCityAutocomplete(
     label: String,
     dotColor: Color,
     value: String,
-    onValueChange: (String) -> Unit,
+    selectedCode: String,
+    onValueChange: (String, String) -> Unit,
+    stationsOnly: Boolean,
     catalog: AssetCatalog,
     backendClient: BackendApiClient,
     p: AtlasPalette,
@@ -2005,14 +2242,22 @@ private fun SmartCityAutocomplete(
     var focused by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<CitySearchItem>>(emptyList()) }
 
-    LaunchedEffect(value, focused) {
+    LaunchedEffect(value, focused, stationsOnly) {
         if (!focused) { results = emptyList(); return@LaunchedEffect }
         val q = value.trim()
-        val local = catalog.searchLocalCities(q, limit = 8)
+        // Immediate local search across all 8,111 stations exported from railways.db
+        val local = catalog.searchStations(q, limit = 12, includePlaces = !stationsOnly)
         results = local
-        if (backendClient.isConfigured() && q.length >= 2) {
-            delay(220L)
-            val remote = withContext(Dispatchers.IO) { backendClient.searchCities(q, limit = 10) }
+        if (backendClient.isConfigured()) {
+            delay(if (q.isEmpty()) 80L else 180L)
+            val remote = withContext(Dispatchers.IO) {
+                backendClient.searchStations(
+                    query = q,
+                    limit = 15,
+                    includePlaces = !stationsOnly,
+                    remote = if (stationsOnly || q.length < 3) "never" else "auto"
+                )
+            }
             if (!remote.isNullOrEmpty()) results = remote
         }
     }
@@ -2020,18 +2265,23 @@ private fun SmartCityAutocomplete(
     Box(modifier = modifier) {
         OutlinedTextField(
             value = value,
-            onValueChange = { onValueChange(it); expanded = true },
+            onValueChange = { onValueChange(it, ""); expanded = true },
             label = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotColor))
-                    Text(label, fontSize = 11.sp)
+                    Text(
+                        if (selectedCode.isNotEmpty()) "$label · $selectedCode" else label,
+                        fontSize = 10.5.sp,
+                        maxLines = 1
+                    )
                 }
             },
+            placeholder = { Text("Station or code", fontSize = 11.sp, maxLines = 1) },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             trailingIcon = if (value.isNotEmpty()) {
                 {
-                    Text("✕", fontSize = 12.sp, color = p.muted, modifier = Modifier.clickable { onValueChange(""); expanded = true }.padding(6.dp))
+                    Text("✕", fontSize = 12.sp, color = p.muted, modifier = Modifier.clickable { onValueChange("", ""); expanded = true }.padding(6.dp))
                 }
             } else null,
             modifier = Modifier.fillMaxWidth().onFocusChanged { st ->
@@ -2043,7 +2293,7 @@ private fun SmartCityAutocomplete(
             expanded = expanded && focused && results.isNotEmpty(),
             onDismissRequest = { expanded = false },
             properties = PopupProperties(focusable = false),
-            modifier = Modifier.heightIn(max = 260.dp)
+            modifier = Modifier.heightIn(max = 280.dp)
         ) {
             results.forEach { item ->
                 DropdownMenuItem(
@@ -2054,13 +2304,14 @@ private fun SmartCityAutocomplete(
                                 val meta = buildList {
                                     if (item.state.isNotEmpty()) add(item.state)
                                     if (item.source == "station" && item.trainCount > 0) add("${item.trainCount} trains")
+                                    if (item.aliases.isNotEmpty()) add("also ${item.aliases.first()}")
                                 }.joinToString(" · ")
-                                if (meta.isNotEmpty()) Text(meta, fontSize = 10.5.sp, color = p.muted, maxLines = 1)
+                                if (meta.isNotEmpty()) Text(meta, fontSize = 10.5.sp, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 item.code?.let { TagChip(it, p.subtle, p.text) }
                                 val (lbl, bg, fg) = when (item.source) {
-                                    "station" -> Triple("Stn", p.flight.copy(alpha = 0.12f), p.flight)
+                                    "station" -> Triple("DB Stn", p.flight.copy(alpha = 0.12f), p.flight)
                                     "osm" -> Triple("Map", p.bus.copy(alpha = 0.14f), p.bus)
                                     else -> Triple("City", p.accentSoft, p.accent)
                                 }
@@ -2069,7 +2320,7 @@ private fun SmartCityAutocomplete(
                         }
                     },
                     onClick = {
-                        onValueChange(item.name)
+                        onValueChange(item.name, item.code?.uppercase().orEmpty())
                         expanded = false
                     }
                 )

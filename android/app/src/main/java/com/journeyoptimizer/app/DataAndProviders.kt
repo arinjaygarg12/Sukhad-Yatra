@@ -4,14 +4,69 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import kotlin.math.*
+
+object SecurityUtils {
+    private const val MAX_HTTP_BYTES = 2_000_000
+    private val BEARER_RE = Regex("(Bearer\\s+)[A-Za-z0-9._\\-]+", RegexOption.IGNORE_CASE)
+    private val KV_SECRET_RE = Regex("((?:api[_-]?key|x-api-key|token|secret)\\s*[=:]\\s*)[^\\s,;'\\\"]+", RegexOption.IGNORE_CASE)
+
+    fun isSafeApiUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return false
+        return runCatching {
+            val uri = URI(trimmed)
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            val host = uri.host?.lowercase().orEmpty()
+            when {
+                scheme == "https" -> host.isNotEmpty()
+                scheme == "http" -> host in setOf("localhost", "127.0.0.1", "10.0.2.2", "::1")
+                else -> false
+            }
+        }.getOrDefault(false)
+    }
+
+    fun readBounded(stream: InputStream?, maxBytes: Int = MAX_HTTP_BYTES): String {
+        if (stream == null) return ""
+        return stream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) {
+                    error("Response exceeded maximum allowed size.")
+                }
+                out.write(buf, 0, n)
+            }
+            String(out.toByteArray(), StandardCharsets.UTF_8)
+        }
+    }
+
+    fun redactSecrets(msg: String, env: EnvConfig? = null): String {
+        var out = msg
+        if (env != null) {
+            listOf(env.irctcDevApiKey, env.ignavApiKey, env.appClientToken)
+                .filter { it.length >= 4 }
+                .forEach { sec -> out = out.replace(sec, "[REDACTED]") }
+        }
+        out = BEARER_RE.replace(out, "$1[REDACTED]")
+        out = KV_SECRET_RE.replace(out, "$1[REDACTED]")
+        return out.take(300)
+    }
+}
 
 object GeoUtils {
     fun haversineKm(a: Pair<Double, Double>, b: Pair<Double, Double>): Double {
@@ -75,7 +130,10 @@ class AssetCatalog(context: Context) {
     val envConfig: EnvConfig
     val cities: List<CityLocation>
     val hubs: List<Hub>
+    val stations: List<CitySearchItem>
+    val stationCount: Int
     val corridorCounts: Map<String, Int>
+    private val stationsByCode: Map<String, CitySearchItem>
 
     init {
         val am = context.assets
@@ -86,6 +144,11 @@ class AssetCatalog(context: Context) {
 
         cities = parseCitiesCsv(am.open("india_cities.csv").bufferedReader().readLines())
         hubs = parseHubsCsv(am.open("india_hubs.csv").bufferedReader().readLines())
+        stations = runCatching {
+            parseStationsCsv(am.open("india_stations.csv").bufferedReader().readLines())
+        }.getOrDefault(emptyList())
+        stationCount = stations.size
+        stationsByCode = stations.mapNotNull { st -> st.code?.let { it.uppercase() to st } }.toMap()
 
         val counts = HashMap<String, Int>(6000)
         runCatching {
@@ -100,48 +163,297 @@ class AssetCatalog(context: Context) {
         corridorCounts = counts
     }
 
-    fun resolveCity(query: String): CityLocation {
-        val needle = query.trim().lowercase()
-        require(needle.isNotEmpty()) { "City name cannot be empty." }
+    fun findStationByCode(code: String): CitySearchItem? =
+        stationsByCode[code.trim().uppercase()]
+
+    fun findStationHub(code: String): Hub? {
+        val st = findStationByCode(code) ?: return null
+        val tier = when {
+            st.trainCount >= 60 -> "major"
+            st.trainCount >= 18 -> "junction"
+            else -> "regional"
+        }
+        val cleanCity = st.name
+            .replace(Regex("\\s+(Jn|Junction|Cantt|Central|Terminus|Town|City|Road|Halt)$", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifEmpty { st.name }
+        return Hub(
+            code = st.code ?: return null,
+            name = st.name,
+            city = cleanCity,
+            state = st.state,
+            mode = TransportMode.RAIL,
+            tier = tier,
+            latitude = st.latitude,
+            longitude = st.longitude
+        )
+    }
+
+    fun nearbyDbRailHubs(
+        pointCoords: Pair<Double, Double>,
+        maxRadiusKm: Double,
+        existingCodes: Set<String> = emptySet(),
+        minTrains: Int = 4,
+        limit: Int = 4
+    ): List<Hub> {
+        if (maxRadiusKm <= 0.0 || stations.isEmpty()) return emptyList()
+        val lat0 = pointCoords.first
+        val lon0 = pointCoords.second
+        val latDelta = maxRadiusKm / 111.0
+        val cosLat = maxOf(0.15, cos(Math.toRadians(lat0)))
+        val lonDelta = maxRadiusKm / (111.0 * cosLat)
+        val skip = existingCodes.map { it.uppercase() }.toSet()
+
+        val matches = mutableListOf<Pair<Double, CitySearchItem>>()
+        for (st in stations) {
+            if (st.trainCount < minTrains) continue
+            val code = st.code?.uppercase() ?: continue
+            if (code in skip) continue
+            if (st.latitude < lat0 - latDelta || st.latitude > lat0 + latDelta) continue
+            if (st.longitude < lon0 - lonDelta || st.longitude > lon0 + lonDelta) continue
+            val dist = GeoUtils.haversineKm(pointCoords, st.latitude to st.longitude)
+            if (dist <= maxRadiusKm) matches.add(dist to st)
+        }
+        matches.sortBy { (dist, st) -> dist - minOf(18.0, st.trainCount * 0.25) }
+        return matches.take(limit).mapNotNull { (_, st) -> st.code?.let { findStationHub(it) } }
+    }
+
+    fun resolveCity(query: String, stationCode: String? = null): CityLocation {
+        var cleaned = query.trim().replace(Regex("\\s+"), " ")
+        var explicitCode = stationCode?.trim()?.uppercase().orEmpty()
+
+        val parenMatch = SUFFIX_CODE_RE.matchEntire(cleaned)
+        if (parenMatch != null) {
+            if (explicitCode.isEmpty()) explicitCode = parenMatch.groupValues[2].uppercase()
+            cleaned = parenMatch.groupValues[1].trim()
+        }
+
+        // 0. Explicit station code selected from autocomplete always wins
+        if (explicitCode.isNotEmpty()) {
+            findStationByCode(explicitCode)?.let { st ->
+                return CityLocation(
+                    name = st.name,
+                    state = st.state,
+                    latitude = st.latitude,
+                    longitude = st.longitude,
+                    aliases = listOfNotNull(st.code)
+                )
+            }
+        }
+
+        val needle = cleaned.lowercase()
+        val needleNorm = normalizeSearchText(cleaned)
+        require(needle.isNotEmpty()) { "Station or city name cannot be empty." }
+
+        // 1. Exact curated city or alias match
         cities.firstOrNull { city ->
             city.name.lowercase() == needle || city.aliases.any { it.lowercase() == needle }
         }?.let { return it }
 
+        // 2. Exact station code or station name/alias from india_stations.csv (railways.db)
+        findStationByCode(cleaned.uppercase())?.let { st ->
+            return CityLocation(
+                name = st.name,
+                state = st.state,
+                latitude = st.latitude,
+                longitude = st.longitude,
+                aliases = listOfNotNull(st.code)
+            )
+        }
+        val exactStationHits = stations.filter { st ->
+            val nNorm = normalizeSearchText(st.name)
+            nNorm == needleNorm ||
+                nNorm == "$needleNorm jn" ||
+                nNorm == "$needleNorm railway station" ||
+                st.aliases.any { normalizeSearchText(it) == needleNorm }
+        }
+        if (exactStationHits.isNotEmpty()) {
+            val top = exactStationHits.sortedWith(
+                compareBy({ if (normalizeSearchText(it.name) == needleNorm) 0 else 1 }, { -it.trainCount })
+            ).first()
+            return CityLocation(
+                name = top.name,
+                state = top.state,
+                latitude = top.latitude,
+                longitude = top.longitude,
+                aliases = listOfNotNull(top.code)
+            )
+        }
+
+        // 3. Single curated city prefix match (preserves e.g. 'beng' -> 'Bengaluru')
         val prefix = cities.filter { city ->
             city.name.lowercase().startsWith(needle) ||
                 city.aliases.any { it.lowercase().startsWith(needle) }
         }
         if (prefix.size == 1) return prefix.first()
-        require(false) { "Unknown city '$query'." }
-        error("Unreachable")
+
+        // 4. Best prefix match across all 8,111 railway stations
+        if (prefix.isEmpty() && stations.isNotEmpty()) {
+            val dbHit = searchStations(cleaned, limit = 5, includePlaces = false).firstOrNull { st ->
+                val nn = normalizeSearchText(st.name)
+                nn.startsWith("$needleNorm ") || nn.startsWith(needleNorm)
+            }
+            if (dbHit != null) {
+                return CityLocation(
+                    name = dbHit.name,
+                    state = dbHit.state,
+                    latitude = dbHit.latitude,
+                    longitude = dbHit.longitude,
+                    aliases = listOfNotNull(dbHit.code)
+                )
+            }
+        }
+
+        if (prefix.size > 1) {
+            error("Ambiguous location '$query'; try one of: ${prefix.take(5).joinToString { it.name }}.")
+        }
+        error("Unknown station or city '$query'. Pick a station from autocomplete.")
     }
 
-    fun searchLocalCities(query: String, limit: Int = 10): List<CitySearchItem> {
-        val needle = query.trim().lowercase()
-        val list = if (needle.isEmpty()) {
-            cities.sortedBy { it.name }
-        } else {
-            val exactOrPrefix = cities.filter { c ->
-                c.name.lowercase().startsWith(needle) || c.aliases.any { it.lowercase().startsWith(needle) }
-            }
-            val contains = cities.filter { c ->
-                c !in exactOrPrefix && (c.name.lowercase().contains(needle) || c.aliases.any { it.lowercase().contains(needle) })
-            }
-            exactOrPrefix + contains
+    fun searchStations(
+        query: String,
+        limit: Int = 15,
+        includePlaces: Boolean = true
+    ): List<CitySearchItem> {
+        val cap = limit.coerceIn(1, 40)
+        val needleNorm = normalizeSearchText(query)
+        val out = mutableListOf<CitySearchItem>()
+        val seenKeys = mutableSetOf<String>()
+        val seenCodes = mutableSetOf<String>()
+
+        if (needleNorm.isEmpty()) {
+            if (stations.isNotEmpty()) return stations.take(cap)
+            return if (includePlaces) {
+                cities.sortedBy { it.name }.take(cap).map { c ->
+                    CitySearchItem(c.name, c.state, c.latitude, c.longitude, "city", null, 0, c.aliases)
+                }
+            } else emptyList()
         }
-        return list.take(limit).map { c ->
-            CitySearchItem(
-                name = c.name,
-                state = c.state,
-                latitude = c.latitude,
-                longitude = c.longitude,
-                source = "city",
-                aliases = c.aliases
-            )
+
+        val tokens = needleNorm.split(' ')
+        val scored = mutableListOf<Pair<Triple<Int, Int, Int>, CitySearchItem>>()
+        val fuzzyCandidates = mutableListOf<CitySearchItem>()
+
+        for (st in stations) {
+            val nNorm = normalizeSearchText(st.name)
+            val cNorm = st.code?.lowercase().orEmpty()
+            val sNorm = normalizeSearchText(st.state)
+            val alNorms = st.aliases.map { normalizeSearchText(it) }
+            val allNames = listOf(nNorm) + alNorms
+            val words = ("$nNorm ${alNorms.joinToString(" ")} $cNorm $sNorm").split(' ').filter { it.isNotEmpty() }
+
+            val rank: Int? = when {
+                needleNorm == cNorm -> 0
+                needleNorm == nNorm || needleNorm in alNorms -> 0
+                nNorm.startsWith(needleNorm) || alNorms.any { it.startsWith(needleNorm) } -> 1
+                cNorm.startsWith(needleNorm) -> 2
+                tokens.size > 1 && tokens.all { tok -> words.any { it.startsWith(tok) } } -> 3
+                allNames.any { " $needleNorm" in it } -> 3
+                allNames.any { needleNorm in it } || (needleNorm.length >= 3 && needleNorm in sNorm) -> 4
+                else -> null
+            }
+            if (rank != null) {
+                val tieLen = if (rank == 0 && needleNorm == cNorm) 0 else st.name.length
+                scored.add(Triple(rank, -st.trainCount, tieLen) to st)
+            } else if (needleNorm.length >= 3 && st.trainCount >= 3) {
+                fuzzyCandidates.add(st)
+            }
         }
+
+        scored.sortWith(compareBy({ it.first.first }, { it.first.second }, { it.first.third }, { it.second.name }))
+        for ((_, st) in scored) {
+            val code = st.code?.uppercase()
+            val key = "${normalizeSearchText(st.name)}|${normalizeSearchText(st.state)}"
+            if (key in seenKeys || (code != null && code in seenCodes)) continue
+            out.add(st)
+            seenKeys.add(key)
+            if (code != null) seenCodes.add(code)
+            if (out.size >= cap) break
+        }
+
+        // Typo-tolerant fallback when direct station matches are sparse
+        if (out.size < minOf(5, cap) && needleNorm.length >= 3 && fuzzyCandidates.isNotEmpty()) {
+            val firstCh = needleNorm.first()
+            val twoCh = needleNorm.take(2)
+            val fuzzy = mutableListOf<Pair<Pair<Double, Int>, CitySearchItem>>()
+            for (st in fuzzyCandidates) {
+                val code = st.code?.uppercase()
+                if (code != null && code in seenCodes) continue
+                val pool = listOf(normalizeSearchText(st.name)) + st.aliases.map { normalizeSearchText(it) }
+                if (pool.none { cand ->
+                        val head = cand.substringBefore(' ')
+                        kotlin.math.abs(head.length - tokens[0].length) <= 2 &&
+                            (cand.startsWith(firstCh) || twoCh in cand)
+                    }
+                ) continue
+                var best = 0.0
+                for (cand in pool) {
+                    if (cand.isEmpty()) continue
+                    best = maxOf(best, similarityRatio(needleNorm, cand))
+                    if (tokens.size == 1) {
+                        val head = cand.substringBefore(' ')
+                        if (head.isNotEmpty()) best = maxOf(best, similarityRatio(needleNorm, head))
+                    }
+                }
+                if (best >= 0.72) fuzzy.add((best to st.trainCount) to st)
+            }
+            fuzzy.sortWith(compareByDescending<Pair<Pair<Double, Int>, CitySearchItem>> { it.first.first }.thenByDescending { it.first.second })
+            for ((_, st) in fuzzy) {
+                out.add(st)
+                if (out.size >= cap) break
+            }
+        }
+
+        // Supplement with curated cities not covered by railway stations (e.g. Leh, Gangtok, Port Blair)
+        if (includePlaces && out.size < cap) {
+            for (c in cities) {
+                val cNorm = normalizeSearchText(c.name)
+                val alNorms = c.aliases.map { normalizeSearchText(it) }
+                val hit = cNorm.startsWith(needleNorm) || alNorms.any { it.startsWith(needleNorm) } ||
+                    needleNorm in cNorm || alNorms.any { needleNorm in it }
+                if (!hit) continue
+                val covered = out.any { ex ->
+                    normalizeSearchText(ex.name) == cNorm || ex.aliases.any { normalizeSearchText(it) == cNorm }
+                }
+                if (covered) continue
+                val key = "$cNorm|${normalizeSearchText(c.state)}"
+                if (key in seenKeys) continue
+                out.add(CitySearchItem(c.name, c.state, c.latitude, c.longitude, "city", null, 0, c.aliases))
+                seenKeys.add(key)
+                if (out.size >= cap) break
+            }
+        }
+
+        return out.take(cap)
     }
+
+    fun searchLocalCities(query: String, limit: Int = 10): List<CitySearchItem> =
+        searchStations(query, limit = limit, includePlaces = true)
 
     companion object {
+        private val SUFFIX_CODE_RE = Regex("^(.*?)\\s*\\(([A-Za-z0-9]{1,10})\\)\\s*$")
+        private val PUNCT_RE = Regex("[^a-z0-9]+")
+
+        internal fun normalizeSearchText(text: String): String =
+            PUNCT_RE.replace(text.lowercase(), " ").trim().replace(Regex("\\s+"), " ")
+
+        internal fun similarityRatio(a: String, b: String): Double {
+            if (a == b) return 1.0
+            if (a.isEmpty() || b.isEmpty()) return 0.0
+            val maxLen = maxOf(a.length, b.length)
+            var prev = IntArray(b.length + 1) { it }
+            var curr = IntArray(b.length + 1)
+            for (i in 1..a.length) {
+                curr[0] = i
+                for (j in 1..b.length) {
+                    val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                    curr[j] = minOf(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost)
+                }
+                val tmp = prev; prev = curr; curr = tmp
+            }
+            return 1.0 - (prev[b.length].toDouble() / maxLen)
+        }
+
         private fun parseCsvRow(line: String): List<String> {
             val cols = mutableListOf<String>()
             val sb = StringBuilder()
@@ -158,6 +470,32 @@ class AssetCatalog(context: Context) {
             }
             cols.add(sb.toString().trim())
             return cols
+        }
+
+        private fun parseStationsCsv(lines: List<String>): List<CitySearchItem> {
+            if (lines.isEmpty()) return emptyList()
+            val header = parseCsvRow(lines.first()).withIndex().associate { it.value to it.index }
+            return lines.drop(1).mapNotNull { line ->
+                if (line.isBlank()) return@mapNotNull null
+                val row = parseCsvRow(line)
+                val code = row.getOrNull(header["code"] ?: 0)?.uppercase().orEmpty()
+                val name = row.getOrNull(header["name"] ?: 1)?.trim().orEmpty()
+                if (code.isEmpty() || name.isEmpty()) return@mapNotNull null
+                val lat = row.getOrNull(header["latitude"] ?: 3)?.toDoubleOrNull() ?: return@mapNotNull null
+                val lon = row.getOrNull(header["longitude"] ?: 4)?.toDoubleOrNull() ?: return@mapNotNull null
+                val trainCount = row.getOrNull(header["train_count"] ?: 5)?.toIntOrNull() ?: 0
+                val aliasesRaw = row.getOrNull(header["aliases"] ?: 6).orEmpty()
+                CitySearchItem(
+                    name = name,
+                    state = row.getOrNull(header["state"] ?: 2).orEmpty(),
+                    latitude = lat,
+                    longitude = lon,
+                    source = "station",
+                    code = code,
+                    trainCount = trainCount,
+                    aliases = aliasesRaw.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+                )
+            }
         }
 
         private fun parseCitiesCsv(lines: List<String>): List<CityLocation> {
@@ -208,6 +546,8 @@ class RateLimitSignal(
     val waitSeconds: Int,
     val partialLegs: List<TransitLeg> = emptyList()
 ) : RuntimeException("Rate limit window reached; retry after ${waitSeconds}s.")
+
+class CaptchaRequiredSignal(message: String) : RuntimeException(message)
 
 object IrctcParsers {
     private val WEEKDAYS = listOf("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -358,6 +698,9 @@ class IrctcDevClient(
         check(env.irctcDevApiKey.isNotEmpty()) {
             "IRCTC_DEV_API_KEY is missing in bundled .env."
         }
+        check(SecurityUtils.isSafeApiUrl(env.irctcDevBaseUrl)) {
+            "Unsafe IRCTC_DEV_BASE_URL scheme."
+        }
         val query = params.entries.sortedBy { it.key }.joinToString("&") { (k, v) ->
             "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
         }
@@ -371,7 +714,7 @@ class IrctcDevClient(
         try {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.let { BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).readText() }.orEmpty()
+            val body = SecurityUtils.readBounded(stream)
             if (code !in 200..299) {
                 val detail = runCatching {
                     val obj = JSONObject(body)
@@ -506,9 +849,10 @@ class IrctcDevClient(
             return IrctcParsers.parseAvailability(existingCal.optString(targetIso))
         }
 
+        val safeTrainNo = URLEncoder.encode(trainNo.trim(), "UTF-8")
         val payload = try {
             getJson(
-                "/api/v1/trains/$trainNo/availability",
+                "/api/v1/trains/$safeTrainNo/availability",
                 mapOf(
                     "from" to fromCode,
                     "to" to toCode,
@@ -682,6 +1026,7 @@ class IgnavFlightClient(
             return emptyList()
         }
         check(apiReady()) { "IGNAV_API_KEY missing in bundled .env." }
+        check(SecurityUtils.isSafeApiUrl(env.ignavBaseUrl)) { "Unsafe IGNAV_BASE_URL scheme." }
 
         val cacheKey = "ignav:flights:${originHub.code}:${destHub.code}:$travelDate:$maxOffers"
         cache.getString(cacheKey)?.let { cachedJson ->
@@ -707,7 +1052,7 @@ class IgnavFlightClient(
             conn.outputStream.use { it.write(reqBody.toByteArray(StandardCharsets.UTF_8)) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.let { BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).readText() }.orEmpty()
+            val body = SecurityUtils.readBounded(stream)
             if (code == 401 || code == 403) error("Ignav auth failed (HTTP $code).")
             if (code == 402 || code == 429) error("Ignav quota / rate limit reached (HTTP $code).")
             if (code !in 200..299) error("Ignav HTTP $code: ${conn.responseMessage}")
@@ -832,7 +1177,7 @@ class BackendApiClient(
         private val RETRY_BACKOFF_MS = longArrayOf(2000L, 4000L)
     }
 
-    fun isConfigured(): Boolean = env.backendUrl.isNotEmpty()
+    fun isConfigured(): Boolean = env.backendUrl.isNotEmpty() && SecurityUtils.isSafeApiUrl(env.backendUrl)
 
     fun getEffectiveToken(): String {
         val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -858,7 +1203,7 @@ class BackendApiClient(
         return try {
             val code = conn.responseCode
             if (code !in 200..299) return null
-            val body = BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).readText()
+            val body = SecurityUtils.readBounded(conn.inputStream)
             JSONObject(body)
         } catch (_: Exception) {
             null
@@ -867,10 +1212,17 @@ class BackendApiClient(
         }
     }
 
-    fun searchCities(query: String, limit: Int = 10, remote: String = "auto"): List<CitySearchItem>? {
+    fun searchStations(
+        query: String,
+        limit: Int = 15,
+        includePlaces: Boolean = true,
+        remote: String = "auto"
+    ): List<CitySearchItem>? {
         if (!isConfigured()) return null
         val encQ = URLEncoder.encode(query.trim(), "UTF-8")
-        val obj = openAuthedGet("${env.backendUrl}/api/cities/search?q=$encQ&limit=$limit&remote=$remote") ?: return null
+        val obj = openAuthedGet(
+            "${env.backendUrl}/api/stations/search?q=$encQ&limit=$limit&include_places=$includePlaces&remote=$remote"
+        ) ?: return null
         val arr = obj.optJSONArray("results") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -883,7 +1235,7 @@ class BackendApiClient(
                 state = o.optString("state"),
                 latitude = o.optDouble("latitude", 0.0),
                 longitude = o.optDouble("longitude", 0.0),
-                source = o.optString("source", "city"),
+                source = o.optString("source", "station"),
                 code = if (o.isNull("code")) null else o.optString("code").takeIf { it.isNotEmpty() },
                 trainCount = o.optInt("train_count", 0),
                 aliases = aliases
@@ -891,17 +1243,92 @@ class BackendApiClient(
         }
     }
 
+    fun searchCities(query: String, limit: Int = 10, remote: String = "auto"): List<CitySearchItem>? =
+        searchStations(query = query, limit = limit, includePlaces = true, remote = remote)
+
+    fun fetchCaptchaChallenge(): CaptchaChallenge {
+        check(isConfigured()) { "Backend server is not configured." }
+        val conn = (URL("${env.backendUrl}/api/captcha/new").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty("Accept", "application/json")
+            val tok = getEffectiveToken()
+            if (tok.isNotEmpty()) setRequestProperty("X-App-Token", tok)
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = SecurityUtils.readBounded(stream, maxBytes = 512_000)
+            if (code !in 200..299) {
+                val detail = runCatching { JSONObject(body).optString("detail") }.getOrDefault("")
+                error(SecurityUtils.redactSecrets(detail.ifEmpty { "Failed to load CAPTCHA (HTTP $code)." }, env))
+            }
+            val obj = JSONObject(body)
+            CaptchaChallenge(
+                captchaId = obj.getString("captcha_id"),
+                imageBase64 = obj.getString("image_base64"),
+                expiresInSeconds = obj.optInt("expires_in_seconds", 300),
+                length = obj.optInt("length", 6),
+                isLocal = false
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun verifyCaptchaChallenge(captchaId: String, answer: String): CaptchaVerifyResult {
+        check(isConfigured()) { "Backend server is not configured." }
+        val reqBody = JSONObject().apply {
+            put("captcha_id", captchaId)
+            put("captcha_answer", answer.trim().uppercase())
+        }.toString().toByteArray(StandardCharsets.UTF_8)
+        val conn = (URL("${env.backendUrl}/api/captcha/verify").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+            val tok = getEffectiveToken()
+            if (tok.isNotEmpty()) setRequestProperty("X-App-Token", tok)
+        }
+        return try {
+            conn.outputStream.use { it.write(reqBody) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = SecurityUtils.readBounded(stream, maxBytes = 128_000)
+            val obj = runCatching { JSONObject(body) }.getOrNull()
+            if (code !in 200..299 || obj?.optBoolean("verified", false) != true) {
+                val detail = obj?.optString("detail")?.ifEmpty { null }
+                    ?: "CAPTCHA verification failed (HTTP $code)."
+                throw CaptchaRequiredSignal(SecurityUtils.redactSecrets(detail, env))
+            }
+            CaptchaVerifyResult(
+                captchaToken = obj.getString("captcha_token"),
+                usesRemaining = obj.optInt("uses_remaining", 5),
+                expiresInSeconds = obj.optInt("expires_in_seconds", 600)
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     fun fetchNearbyHubs(
         origin: String,
         dest: String,
         originRadiusKm: Double,
-        destRadiusKm: Double
+        destRadiusKm: Double,
+        originCode: String = "",
+        destCode: String = ""
     ): NearbyHubsPreview? {
         if (!isConfigured()) return null
         val encO = URLEncoder.encode(origin.trim(), "UTF-8")
         val encD = URLEncoder.encode(dest.trim(), "UTF-8")
+        val encOc = URLEncoder.encode(originCode.trim().uppercase(), "UTF-8")
+        val encDc = URLEncoder.encode(destCode.trim().uppercase(), "UTF-8")
         val obj = openAuthedGet(
-            "${env.backendUrl}/api/hubs/nearby?origin=$encO&dest=$encD&origin_radius_km=$originRadiusKm&dest_radius_km=$destRadiusKm"
+            "${env.backendUrl}/api/hubs/nearby?origin=$encO&dest=$encD&origin_code=$encOc&dest_code=$encDc&origin_radius_km=$originRadiusKm&dest_radius_km=$destRadiusKm"
         ) ?: return null
         return NearbyHubsPreview(
             origin = if (obj.isNull("origin")) null else obj.optJSONObject("origin")?.let { parseCity(it) },
@@ -955,12 +1382,14 @@ class BackendApiClient(
      */
     private fun postOptimizeWith500Retry(
         payload: JSONObject,
+        captchaToken: String? = null,
         onRetry: ((nextAttempt: Int, totalAttempts: Int) -> Unit)? = null
-    ): Triple<Int, String, String> {
+    ): Triple<Int, String, Pair<String, Int?>> {
         val bodyBytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
         var lastCode = 500
         var lastBody = ""
         var lastMsg = "Internal Server Error"
+        var lastUsesLeft: Int? = null
         var lastIoError: java.io.IOException? = null
         for (attempt in 0 until MAX_HTTP_500_ATTEMPTS) {
             var conn: HttpURLConnection? = null
@@ -976,19 +1405,33 @@ class BackendApiClient(
                     if (tok.isNotEmpty()) {
                         setRequestProperty("X-App-Token", tok)
                     }
+                    if (!captchaToken.isNullOrBlank()) {
+                        setRequestProperty("X-Captcha-Token", captchaToken.trim())
+                    }
                 }
                 conn.outputStream.use { os -> os.write(bodyBytes) }
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val text = stream?.let { BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).readText() }.orEmpty()
+                val text = SecurityUtils.readBounded(stream)
                 val msg = conn.responseMessage.orEmpty()
+                val usesLeft = conn.getHeaderField("X-Captcha-Uses-Remaining")?.trim()?.toIntOrNull()
+                val captchaReqHeader = conn.getHeaderField("X-Captcha-Required")?.trim()?.equals("true", ignoreCase = true) == true
                 lastCode = code
                 lastBody = text
                 lastMsg = msg
+                lastUsesLeft = usesLeft
                 lastIoError = null
-                if (!isRetryableResponse(code, text) || attempt == MAX_HTTP_500_ATTEMPTS - 1) {
-                    return Triple(code, text, msg)
+                if (code == 403 && (captchaReqHeader || text.contains("captcha", ignoreCase = true))) {
+                    val detail = runCatching { JSONObject(text).optString("detail") }.getOrDefault("")
+                    throw CaptchaRequiredSignal(
+                        SecurityUtils.redactSecrets(detail.ifEmpty { "Please complete CAPTCHA verification." }, env)
+                    )
                 }
+                if (!isRetryableResponse(code, text) || attempt == MAX_HTTP_500_ATTEMPTS - 1) {
+                    return Triple(code, text, msg to usesLeft)
+                }
+            } catch (sig: CaptchaRequiredSignal) {
+                throw sig
             } catch (e: java.io.IOException) {
                 lastIoError = e
                 if (attempt == MAX_HTTP_500_ATTEMPTS - 1) {
@@ -1004,36 +1447,17 @@ class BackendApiClient(
             }
         }
         lastIoError?.let { throw it }
-        return Triple(lastCode, lastBody, lastMsg)
+        return Triple(lastCode, lastBody, lastMsg to lastUsesLeft)
     }
 
     /**
-     * Silently warm up the backend on startup using default origin -> default destination
-     * only if the last backend call was >= 15 mins ago. Retries up to 3 total attempts on HTTP 500.
-     * Results are discarded and never shown to the user.
+     * Silently warm up the backend via GET /api/meta (avoids triggering CAPTCHA or API credits).
      */
     fun wakeIfNeeded(): Boolean {
         if (!isConfigured() || !shouldWakeBackend()) return false
-        val travelDate = LocalDate.now().plusDays(10)
-        val payload = JSONObject().apply {
-            put("origin_city", env.defaultOriginCity)
-            put("destination_city", env.defaultDestinationCity)
-            put("travel_date", travelDate.toString())
-            put("origin_radius_km", env.defaultOriginRadiusKm)
-            put("dest_radius_km", env.defaultDestRadiusKm)
-            put("preference", "balanced")
-            put("mode_filter", "rail")
-            put("max_budget_inr", JSONObject.NULL)
-            put("preferred_classes", JSONArray(listOf("SL", "3A")))
-            put("max_classes_per_train", 2)
-            put("strict_classes", false)
-            put("max_rail_pairs", env.maxRailPairs)
-            put("max_trains_total", env.irctcDevMaxTrainsTotal)
-            put("use_mock", false)
-        }
         return try {
-            val (code, _, _) = postOptimizeWith500Retry(payload)
-            if (code < 500) {
+            val obj = openAuthedGet("${env.backendUrl}/api/meta", timeoutMs = 15_000)
+            if (obj != null) {
                 recordCallNow()
                 true
             } else {
@@ -1058,12 +1482,25 @@ class BackendApiClient(
         maxTrainsTotal: Int,
         useMock: Boolean,
         timeWindow: TimeWindowConfig = TimeWindowConfig(),
+        originStationCode: String? = null,
+        destStationCode: String? = null,
+        preferredClassesOverride: List<String>? = null,
+        strictClassesOverride: Boolean? = null,
+        captchaToken: String? = null,
+        onCaptchaUsesRemaining: ((Int) -> Unit)? = null,
         onRetry: ((nextAttempt: Int, totalAttempts: Int) -> Unit)? = null
     ): OptimizationResult {
-        val (prefClasses, maxClasses, strictClasses) = OptimizerEngine.parseClassChoice(classChoice)
+        val (parsedClasses, parsedMax, parsedStrict) = OptimizerEngine.parseClassChoice(classChoice)
+        val prefClasses = preferredClassesOverride?.takeIf { it.isNotEmpty() } ?: parsedClasses
+        val maxClasses = if (preferredClassesOverride != null) null else parsedMax
+        val strictClasses = strictClassesOverride ?: parsedStrict
         val payload = JSONObject().apply {
             put("origin_city", originCityName)
             put("destination_city", destCityName)
+            if (!originStationCode.isNullOrBlank()) put("origin_station_code", originStationCode.trim().uppercase())
+            else put("origin_station_code", JSONObject.NULL)
+            if (!destStationCode.isNullOrBlank()) put("destination_station_code", destStationCode.trim().uppercase())
+            else put("destination_station_code", JSONObject.NULL)
             put("travel_date", travelDate.toString())
             put("origin_radius_km", originRadiusKm)
             put("dest_radius_km", destRadiusKm)
@@ -1100,13 +1537,19 @@ class BackendApiClient(
             put("use_mock", useMock)
         }
 
-        val (code, body, msg) = postOptimizeWith500Retry(payload, onRetry = onRetry)
+        val (code, body, metaPair) = postOptimizeWith500Retry(
+            payload,
+            captchaToken = captchaToken,
+            onRetry = onRetry
+        )
+        val (msg, usesLeft) = metaPair
+        if (usesLeft != null) onCaptchaUsesRemaining?.invoke(usesLeft)
         if (code < 500) {
             recordCallNow()
         }
         if (code !in 200..299) {
             val detail = runCatching { JSONObject(body).optString("detail") }.getOrDefault("")
-            error("Backend HTTP $code: ${detail.ifEmpty { msg }}")
+            error(SecurityUtils.redactSecrets("Backend HTTP $code: ${detail.ifEmpty { msg }}", env))
         }
         return parseOptimizationResult(JSONObject(body))
     }

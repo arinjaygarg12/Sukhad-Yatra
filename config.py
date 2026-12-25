@@ -124,18 +124,37 @@ GEOCODE_CACHE_TTL_SECONDS = max(
     3600, int(float(os.getenv("GEOCODE_CACHE_DAYS", "30")) * 86400)
 )
 
-# API response caching & CORS
+# API response caching, CAPTCHA & CORS
 OPTIMIZE_RESPONSE_CACHE_TTL_SECONDS = max(
     0, int(os.getenv("OPTIMIZE_RESPONSE_CACHE_TTL_SECONDS", "120"))
 )
+CAPTCHA_ENABLED = os.getenv("CAPTCHA_ENABLED", "true").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
 CORS_ORIGINS = [
     o.strip()
     for o in os.getenv(
         "CORS_ORIGINS",
         "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173,http://127.0.0.1:5173",
     ).split(",")
-    if o.strip()
+    if o.strip() and o.strip().lower() != "null"
 ]
+
+
+def is_safe_http_url(url: str) -> bool:
+    """Allow https:// anywhere and http:// only for local loopback dev/test endpoints."""
+    from urllib.parse import urlparse
+
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme == "https":
+        return bool(parsed.netloc)
+    if parsed.scheme == "http":
+        host = (parsed.hostname or "").lower()
+        return host in {"localhost", "127.0.0.1", "::1"}
+    return False
 
 
 def use_mock_providers() -> bool:

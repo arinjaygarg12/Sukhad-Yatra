@@ -22,6 +22,7 @@ def test_optimize_endpoint_and_gui_remote_fetch_roundtrip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("APP_CLIENT_TOKEN", "secret-family-token")
+    monkeypatch.setenv("CAPTCHA_ENABLED", "false")
     server._reset_rate_limiter()
     client = TestClient(server.app)
 
@@ -93,7 +94,10 @@ def test_cities_endpoint_and_rate_limiter(monkeypatch: pytest.MonkeyPatch) -> No
     assert r3.status_code == 429
 
 
-def test_backend_wake_up_respects_15_minute_cooldown(tmp_path) -> None:
+def test_backend_wake_up_respects_15_minute_cooldown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setenv("CAPTCHA_ENABLED", "false")
     state_file = tmp_path / "backend_state.json"
     client = TestClient(server.app)
 
@@ -151,6 +155,7 @@ def test_http_500_retries_three_total_attempts_for_wake_and_search(
     import httpx
 
     monkeypatch.setenv("APP_CLIENT_TOKEN", "tok123")
+    monkeypatch.setenv("CAPTCHA_ENABLED", "false")
     state_file = tmp_path / "backend_state.json"
     future_date = date.today() + timedelta(days=10)
 
@@ -254,6 +259,7 @@ def test_server_unhandled_exception_returns_redacted_json(
 ) -> None:
     monkeypatch.setenv("APP_CLIENT_TOKEN", "tok-abc")
     monkeypatch.setenv("IRCTC_DEV_API_KEY", "SUPERSECRETKEY1234")
+    monkeypatch.setenv("CAPTCHA_ENABLED", "false")
     server._reset_rate_limiter()
 
     def _boom(**_kwargs):  # type: ignore[no-untyped-def]
