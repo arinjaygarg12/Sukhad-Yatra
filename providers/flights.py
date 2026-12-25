@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 from datetime import date
 from typing import Any, Protocol
 
@@ -13,6 +14,22 @@ import httpx
 from config import FLIGHT_BOOKING_WINDOW_DAYS, haversine_km
 from models import AvailabilityStatus, Hub, TransitLeg
 from providers.cache import DiskResponseCache
+
+_FLIGHT_HTTP_LOCK = threading.Lock()
+_FLIGHT_HTTP_CLIENT: httpx.Client | None = None
+
+
+def _get_flight_http_client() -> httpx.Client:
+    """Return a shared persistent httpx.Client for Ignav API keep-alive pooling."""
+    global _FLIGHT_HTTP_CLIENT
+    if _FLIGHT_HTTP_CLIENT is None:
+        with _FLIGHT_HTTP_LOCK:
+            if _FLIGHT_HTTP_CLIENT is None:
+                _FLIGHT_HTTP_CLIENT = httpx.Client(
+                    limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
+                    timeout=20.0,
+                )
+    return _FLIGHT_HTTP_CLIENT
 
 
 class FlightProvider(Protocol):
@@ -243,8 +260,9 @@ class IgnavFlightProvider:
         if self._client is not None:
             resp = self._client.post(url, headers=headers, json=body, timeout=self.timeout_seconds)
         else:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
-                resp = client.post(url, headers=headers, json=body)
+            resp = _get_flight_http_client().post(
+                url, headers=headers, json=body, timeout=self.timeout_seconds
+            )
 
         if resp.status_code in {401, 403}:
             raise RuntimeError("Ignav authentication failed. Verify IGNAV_API_KEY in .env.")

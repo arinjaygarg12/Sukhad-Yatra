@@ -606,10 +606,27 @@ _DURATION_HM_RE = re.compile(r"(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?", re.IGNORECASE)
 RequestFn = Callable[[str, dict[str, str], float], dict[str, Any]]
 
 
+_POOLED_HTTP_LOCK = threading.Lock()
+_POOLED_HTTP_CLIENT: httpx.Client | None = None
+
+
+def _get_pooled_http_client() -> httpx.Client:
+    """Return a shared persistent httpx.Client for HTTP keep-alive & connection pooling."""
+    global _POOLED_HTTP_CLIENT
+    if _POOLED_HTTP_CLIENT is None:
+        with _POOLED_HTTP_LOCK:
+            if _POOLED_HTTP_CLIENT is None:
+                _POOLED_HTTP_CLIENT = httpx.Client(
+                    limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+                    timeout=15.0,
+                )
+    return _POOLED_HTTP_CLIENT
+
+
 def _default_http_get_json(url: str, headers: dict[str, str], timeout: float) -> dict[str, Any]:
-    """Perform a GET request and decode a JSON response via httpx."""
+    """Perform a pooled GET request and decode a JSON response via httpx."""
     try:
-        resp = httpx.get(url, headers=headers, timeout=timeout)
+        resp = _get_pooled_http_client().get(url, headers=headers, timeout=timeout)
     except httpx.HTTPError as exc:
         raise RuntimeError(f"Network error contacting irctc.dev: {exc}") from exc
 

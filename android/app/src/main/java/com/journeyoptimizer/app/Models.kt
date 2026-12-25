@@ -173,6 +173,63 @@ data class TransitLeg(
     val cabinOrClass: String
 )
 
+data class CitySearchItem(
+    val name: String,
+    val state: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val source: String = "city",
+    val code: String? = null,
+    val trainCount: Int = 0,
+    val aliases: List<String> = emptyList()
+)
+
+data class NearbyHubsPreview(
+    val origin: CityLocation? = null,
+    val dest: CityLocation? = null,
+    val corridorKm: Double? = null,
+    val includedOriginHubs: List<Hub> = emptyList(),
+    val excludedOriginHubs: List<Hub> = emptyList(),
+    val includedDestHubs: List<Hub> = emptyList(),
+    val excludedDestHubs: List<Hub> = emptyList()
+)
+
+data class TimeWindowConfig(
+    val departAfter: String = "",
+    val departBefore: String = "",
+    val arriveAfter: String = "",
+    val arriveBefore: String = "",
+    val preferOvernight: Boolean = false,
+    val strict: Boolean = false
+) {
+    fun isActive(): Boolean =
+        departAfter.isNotBlank() || departBefore.isNotBlank() ||
+            arriveAfter.isNotBlank() || arriveBefore.isNotBlank() || preferOvernight
+}
+
+data class BookingWindowInfo(
+    val travelDate: String,
+    val arpOpenDate: String,
+    val arpOpenIst: String,
+    val arpIsOpen: Boolean,
+    val arpDaysUntilOpen: Int = 0,
+    val tatkalDate: String,
+    val tatkalAcOpenIst: String,
+    val tatkalNonAcOpenIst: String,
+    val leg2TatkalDate: String? = null,
+    val leg2TatkalAcOpenIst: String? = null,
+    val leg2TatkalNonAcOpenIst: String? = null
+)
+
+data class SavedJourneyItem(
+    val origin: String,
+    val dest: String,
+    val date: String,
+    val mode: String,
+    val preference: String,
+    val bestPrice: Double? = null
+)
+
 data class RouteOption(
     val originHub: Hub,
     val destHub: Hub,
@@ -183,6 +240,14 @@ data class RouteOption(
     val connectingLeg: TransitLeg? = null,
     val transferBufferMinutes: Int = 0,
     val bufferMinutes: Int,
+    val recommendedBufferMinutes: Int = 0,
+    val leaveHomeTime: String = "",
+    val reachHubByTime: String = "",
+    val finalArrivalTime: String = "",
+    val timeWindowMatch: Boolean = true,
+    val timeWindowPenalty: Double = 0.0,
+    val delayRiskLevel: String = "low",
+    val delayWarnings: List<String> = emptyList(),
     val totalCostInr: Double,
     val totalDurationMinutes: Int,
     val waitlistPenalty: Double,
@@ -214,5 +279,6 @@ data class OptimizationResult(
     val daysAhead: Int,
     val deferredRailChecks: Int = 0,
     val retryAfterSeconds: Int = 0,
+    val bookingInfo: BookingWindowInfo? = null,
     val warnings: List<String> = emptyList()
 )

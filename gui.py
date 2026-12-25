@@ -462,79 +462,79 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 THEMES: dict[str, dict[str, str]] = {
     "dark": {
-        "bg": "#0b1e16",
-        "surface": "#112b20",
-        "surface_alt": "#183a2c",
-        "border": "#265541",
-        "fg": "#ecfdf5",
-        "muted": "#92c5ad",
-        "price_fg": "#34d399",
-        "hover_bg": "#1a4232",
-        "input_bg": "#0d2219",
-        "input_fg": "#f0fdf4",
-        "button_bg": "#1b3f30",
-        "button_active": "#245440",
-        "accent": "#10b981",
-        "accent_active": "#059669",
-        "accent_glow": "#34d399",
-        "accent_fg": "#ffffff",
-        "select_bg": "#059669",
+        "bg": "#09100f",
+        "surface": "#101917",
+        "surface_alt": "#162320",
+        "border": "#213430",
+        "fg": "#eef6f3",
+        "muted": "#8da69e",
+        "price_fg": "#2dd4bf",
+        "hover_bg": "#1b2b27",
+        "input_bg": "#0c1514",
+        "input_fg": "#eef6f3",
+        "button_bg": "#162320",
+        "button_active": "#213430",
+        "accent": "#14b8a6",
+        "accent_active": "#0d9488",
+        "accent_glow": "#2dd4bf",
+        "accent_fg": "#04211e",
+        "select_bg": "#0d9488",
         "select_fg": "#ffffff",
-        "avl_bg": "#064e3b",
+        "avl_bg": "#0b3129",
         "avl_fg": "#6ee7b7",
-        "warn_bg": "#451a03",
+        "warn_bg": "#3b2408",
         "warn_fg": "#fcd34d",
-        "danger_bg": "#450a0a",
+        "danger_bg": "#3c1414",
         "danger_fg": "#fca5a5",
         "regret_bg": "#7f1d1d",
         "regret_fg": "#ffffff",
-        "today_bg": "#065f46",
-        # 3D Travel Map palette (Evening Emerald + Sapphire Ocean)
-        "scene_bg": "#124c6d",
-        "scene_shallow": "#1f759e",
-        "scene_halo": "#1a658c",
-        "map_shadow": "#092b3f",
-        "map_side": "#12422b",
-        "map_side_light": "#226a46",
-        "map_top": "#24794d",
-        "map_edge": "#56d38b",
-        "map_outline": "#b9f6ca",
-        "river_color": "#38a3df",
-        "island_fill": "#2c8657",
+        "today_bg": "#0d3d33",
+        # 3D Travel Map palette (Obsidian Atlas + Luminous Teal)
+        "scene_bg": "#0a1d27",
+        "scene_shallow": "#112f3d",
+        "scene_halo": "#0f2a36",
+        "map_shadow": "#050f14",
+        "map_side": "#0d2a22",
+        "map_side_light": "#164438",
+        "map_top": "#16332c",
+        "map_edge": "#2dd4bf",
+        "map_outline": "#5eead4",
+        "river_color": "#38bdf8",
+        "island_fill": "#1c4036",
         "rail_color": "#2dd4bf",
         "flight_color": "#60a5fa",
         "bus_color": "#fbbf24",
-        "origin_color": "#22c55e",
+        "origin_color": "#34d399",
         "dest_color": "#fb7185",
         "transfer_color": "#c084fc",
-        "hub_color": "#86efac",
-        "town_lbl": "#dcfce7",
-        "hud_bg": "#0f2b1f",
-        "hud_border": "#265943",
-        "card_shadow": "#082017",
-        "specular": "#2d6a4f",
-        "casing_color": "#062016",
-        "prio_bg": "#10b981",
-        "prio_fg": "#052e1c",
+        "hub_color": "#5eead4",
+        "town_lbl": "#d9eee7",
+        "hud_bg": "#101917",
+        "hud_border": "#213430",
+        "card_shadow": "#050a09",
+        "specular": "#21403a",
+        "casing_color": "#09100f",
+        "prio_bg": "#14b8a6",
+        "prio_fg": "#04211e",
     },
     "light": {
-        "bg": "#eef5f0",
+        "bg": "#f4f6f3",
         "surface": "#ffffff",
-        "surface_alt": "#e2efe6",
-        "border": "#c3d9c9",
-        "fg": "#0f2618",
-        "muted": "#466353",
-        "price_fg": "#15803d",
-        "hover_bg": "#f2f9f4",
-        "input_bg": "#f8fcf9",
-        "input_fg": "#0f2618",
-        "button_bg": "#e4f0e7",
-        "button_active": "#d0e4d5",
-        "accent": "#16a34a",
-        "accent_active": "#15803d",
-        "accent_glow": "#22c55e",
+        "surface_alt": "#eaf0eb",
+        "border": "#d8e1da",
+        "fg": "#0f2019",
+        "muted": "#566b61",
+        "price_fg": "#0f766e",
+        "hover_bg": "#f0f5f1",
+        "input_bg": "#f7faf8",
+        "input_fg": "#0f2019",
+        "button_bg": "#eaf0eb",
+        "button_active": "#d8e4dc",
+        "accent": "#0f766e",
+        "accent_active": "#0d5f59",
+        "accent_glow": "#14b8a6",
         "accent_fg": "#ffffff",
-        "select_bg": "#16a34a",
+        "select_bg": "#0f766e",
         "select_fg": "#ffffff",
         "avl_bg": "#dcfce7",
         "avl_fg": "#166534",
@@ -544,33 +544,33 @@ THEMES: dict[str, dict[str, str]] = {
         "danger_fg": "#991b1b",
         "regret_bg": "#b91c1c",
         "regret_fg": "#ffffff",
-        "today_bg": "#bbf7d0",
-        # 3D Travel Map palette (Google Maps Daylight Green + Cerulean Ocean)
-        "scene_bg": "#9fd5f7",
-        "scene_shallow": "#d8f2ff",
-        "scene_halo": "#bee5fb",
-        "map_shadow": "#6ba8c9",
-        "map_side": "#38854e",
-        "map_side_light": "#59b56e",
-        "map_top": "#82d47b",
-        "map_edge": "#2d8a4e",
+        "today_bg": "#ccfbf1",
+        # 3D Travel Map palette (Transit Atlas Paper + Cerulean Water)
+        "scene_bg": "#c9e2f2",
+        "scene_shallow": "#e8f3fa",
+        "scene_halo": "#d7eaf7",
+        "map_shadow": "#90b5cc",
+        "map_side": "#3e705c",
+        "map_side_light": "#619b82",
+        "map_top": "#edf5ef",
+        "map_edge": "#4c8a72",
         "map_outline": "#ffffff",
-        "river_color": "#5cb2f0",
-        "island_fill": "#92da8b",
-        "rail_color": "#0f766e",
-        "flight_color": "#1a73e8",
+        "river_color": "#58a8dd",
+        "island_fill": "#dce9e0",
+        "rail_color": "#0d9488",
+        "flight_color": "#2563eb",
         "bus_color": "#d97706",
-        "origin_color": "#15803d",
-        "dest_color": "#dc2626",
+        "origin_color": "#16a34a",
+        "dest_color": "#e11d48",
         "transfer_color": "#7c3aed",
-        "hub_color": "#2d6a4f",
-        "town_lbl": "#1a402e",
+        "hub_color": "#0f766e",
+        "town_lbl": "#1e3a2f",
         "hud_bg": "#ffffff",
-        "hud_border": "#cfe1d4",
-        "card_shadow": "#6aa3c2",
+        "hud_border": "#d8e1da",
+        "card_shadow": "#a9c1cf",
         "specular": "#ffffff",
         "casing_color": "#ffffff",
-        "prio_bg": "#15803d",
+        "prio_bg": "#0f766e",
         "prio_fg": "#ffffff",
     },
 }
@@ -2742,7 +2742,7 @@ class JourneyOptimizerApp:
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("Pan-India Multi-Modal Journey Optimizer — 3D")
+        self.root.title("Sukhad Yatra — Pan-India Journey Optimizer")
         self.root.geometry("1360x820")
         self.root.minsize(980, 620)
 
@@ -2762,9 +2762,27 @@ class JourneyOptimizerApp:
         self._themed_frames: list[tuple[tk.Frame, str]] = []
 
         self._configure_theme()
-        loaded_cities = get_hub_provider().load_cities()
-        self.cities = sorted(c.name for c in loaded_cities)
+        hub_provider = get_hub_provider()
+        loaded_cities = hub_provider.load_cities()
+        curated_names = sorted(c.name for c in loaded_cities)
         self._city_coords = self._build_city_coord_map(loaded_cities)
+        # Augment autocomplete & map coordinates with active Indian Railways stations from railways.db
+        extra_station_names: list[str] = []
+        seen_lower = {n.lower() for n in curated_names}
+        if hasattr(hub_provider, "_catalog") and hub_provider._catalog.is_available():
+            for st in hub_provider._catalog.load_station_directory(min_trains=5):
+                low = st.name.lower()
+                if low not in seen_lower:
+                    seen_lower.add(low)
+                    extra_station_names.append(st.name)
+                if low not in self._city_coords:
+                    self._city_coords[low] = (
+                        st.latitude,
+                        st.longitude,
+                        st.code or st.name[:3].upper(),
+                        3,
+                    )
+        self.cities = curated_names + extra_station_names
 
         self.origin_var = tk.StringVar(value=DEFAULT_ORIGIN_CITY)
         self.dest_var = tk.StringVar(value=DEFAULT_DESTINATION_CITY)
@@ -3051,7 +3069,7 @@ class JourneyOptimizerApp:
         title_stack.pack(side=tk.LEFT)
         self._themed_frames.append((title_stack, "bg"))
         title_lbl = tk.Label(
-            title_stack, text="Route3D · Pan-India Journey Optimizer",
+            title_stack, text="Sukhad Yatra · Pan-India Journey Optimizer",
             bg=p["bg"], fg=p["fg"], font=_gui_font(14, bold=True), anchor=tk.W
         )
         title_lbl.pack(anchor=tk.W)

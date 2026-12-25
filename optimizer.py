@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta
 from typing import Literal
 
@@ -28,6 +29,7 @@ from config import (
 )
 from models import (
     AvailabilityStatus,
+    BookingWindowInfo,
     Hub,
     LocalTransferLeg,
     OptimizationResult,
@@ -324,13 +326,228 @@ def _normalize(value: float, minimum: float, maximum: float) -> float:
     return (value - minimum) / (maximum - minimum)
 
 
+def _format_minutes_hhmm(total_minutes: int) -> str:
+    """Wrap any minute offset into 'HH:MM' 24-hour clock format."""
+    mins = total_minutes % (24 * 60)
+    return f"{mins // 60:02d}:{mins % 60:02d}"
+
+
+def _parse_optional_hhmm(raw: str | None) -> int | None:
+    """Parse 'HH:MM' into minutes since midnight, raising ValueError on bad syntax."""
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    parts = text.split(":", 1)
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1][:2].isdigit():
+        raise ValueError(f"Invalid time {raw!r}; expected HH:MM (24-hour).")
+    hour = int(parts[0])
+    minute = int(parts[1][:2])
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(f"Invalid time {raw!r}; expected 00:00–23:59.")
+    return hour * 60 + minute
+
+
+def _circular_minute_distance(value: int, target: int) -> int:
+    """Shortest distance in minutes on a 24-hour clock."""
+    diff = abs((value % 1440) - (target % 1440))
+    return min(diff, 1440 - diff)
+
+
+def _minutes_outside_window(
+    value_min: int,
+    start_min: int | None,
+    end_min: int | None,
+) -> int:
+    """Return 0 if value_min falls inside [start_min, end_min] (supports overnight wrap), else minutes outside."""
+    if start_min is None and end_min is None:
+        return 0
+    v = value_min % 1440
+    if start_min is not None and end_min is not None:
+        s = start_min % 1440
+        e = end_min % 1440
+        if s <= e:
+            if s <= v <= e:
+                return 0
+        else:
+            # Overnight wrap e.g. 20:00 -> 06:00
+            if v >= s or v <= e:
+                return 0
+        return min(_circular_minute_distance(v, s), _circular_minute_distance(v, e))
+    if start_min is not None:
+        s = start_min % 1440
+        if v >= s:
+            return 0
+        return min(s - v, 1440 - (s - v))
+    assert end_min is not None
+    e = end_min % 1440
+    if v <= e:
+        return 0
+    return min(v - e, 1440 - (v - e))
+
+
+def _is_north_india_fog_season(
+    travel_date: date,
+    o_hub: Hub,
+    d_hub: Hub,
+    transfer_hub: Hub | None = None,
+) -> bool:
+    """Return True during peak North-India fog season (Dec 1 – Feb 15) on northern rail corridors."""
+    m, day = travel_date.month, travel_date.day
+    in_fog_window = (m == 12) or (m == 1) or (m == 2 and day <= 15)
+    if not in_fog_window:
+        return False
+    hubs = [o_hub, d_hub] + ([transfer_hub] if transfer_hub else [])
+    return any(h.latitude >= 24.5 for h in hubs)
+
+
+def _compute_route_timing_and_risk(
+    o_hub: Hub,
+    d_hub: Hub,
+    first_mile_leg: LocalTransferLeg,
+    last_mile_leg: LocalTransferLeg,
+    leg1: TransitLeg,
+    buffer_minutes: int,
+    travel_date: date,
+    transfer_hub: Hub | None = None,
+    leg2: TransitLeg | None = None,
+    transfer_buffer_minutes: int = 0,
+) -> dict[str, object]:
+    """Compute door-to-door clock times, platform buffer suggestion, and delay advisories."""
+    dep_min = _parse_hhmm_minutes(leg1.departure_time)
+    reach_hub_by_min = dep_min - buffer_minutes
+    leave_home_min = reach_hub_by_min - first_mile_leg.duration_minutes
+
+    final_arr_str = leg2.arrival_time if leg2 is not None else leg1.arrival_time
+    final_hub_arr_min = _parse_hhmm_minutes(final_arr_str)
+    door_arr_min = final_hub_arr_min + last_mile_leg.duration_minutes
+
+    warnings: list[str] = []
+    risk_score = 0
+
+    recommended_buffer = buffer_minutes
+    is_rail = leg1.mode == "rail"
+    if is_rail:
+        if o_hub.tier == "major":
+            recommended_buffer = max(recommended_buffer, 30)
+            warnings.append(
+                f"Major junction ({o_hub.code}): allow ~{recommended_buffer}m for crowd, security & platform walk."
+            )
+        elif o_hub.tier == "regional":
+            warnings.append(
+                f"Regional halt ({o_hub.code}): trains have short 1–2 min stops—be on the platform early."
+            )
+
+        fog = _is_north_india_fog_season(travel_date, o_hub, d_hub, transfer_hub)
+        if fog:
+            recommended_buffer = max(recommended_buffer, 35)
+            risk_score += 1
+            warnings.append(
+                "Winter fog season (Dec–Feb): North-India rail delays of 1–4 hrs are common; check NTES live status before leaving."
+            )
+
+        longest_leg_min = max(
+            leg1.duration_minutes, leg2.duration_minutes if leg2 else 0
+        )
+        if longest_leg_min >= 720:
+            risk_score += 1
+            warnings.append(
+                f"Long-haul rail leg ({longest_leg_min // 60}h+): higher chance of cumulative en-route delay."
+            )
+
+        if transfer_hub is not None and leg2 is not None:
+            min_safe = 180 if fog else 120
+            if transfer_buffer_minutes < 120:
+                risk_score += 2
+                warnings.append(
+                    f"Tight connection at {transfer_hub.code} ({transfer_buffer_minutes}m layover): delays on {leg1.service_id} could miss {leg2.service_id}."
+                )
+            elif transfer_buffer_minutes < min_safe:
+                risk_score += 1
+                warnings.append(
+                    f"Moderate transfer buffer at {transfer_hub.code} ({transfer_buffer_minutes}m){' during fog season' if fog else ''}—monitor leg 1 running status."
+                )
+    else:
+        if leg1.duration_minutes >= 180:
+            warnings.append(
+                "Multi-segment/long flight: keep extra margin for boarding gate changes & baggage claim."
+            )
+
+    arr_hour = (final_hub_arr_min % 1440) // 60
+    if 0 <= arr_hour < 5 and last_mile_leg.road_distance_km >= 3.0:
+        risk_score += 1
+        warnings.append(
+            f"Late-night arrival ({final_arr_str}): public buses may not run—plan a pre-booked cab/auto for {last_mile_leg.road_distance_km:.0f} km."
+        )
+
+    dep_hour = (dep_min % 1440) // 60
+    if 0 <= dep_hour < 5 and first_mile_leg.road_distance_km >= 5.0:
+        warnings.append(
+            f"Early/overnight departure ({leg1.departure_time}): start early & arrange cab/auto for the {first_mile_leg.road_distance_km:.0f} km first-mile."
+        )
+
+    risk_level: Literal["low", "moderate", "high"] = (
+        "high" if risk_score >= 3 else ("moderate" if risk_score >= 1 else "low")
+    )
+    return {
+        "recommended_buffer_minutes": recommended_buffer,
+        "leave_home_time": _format_minutes_hhmm(leave_home_min),
+        "reach_hub_by_time": _format_minutes_hhmm(reach_hub_by_min),
+        "final_arrival_time": _format_minutes_hhmm(door_arr_min),
+        "delay_risk_level": risk_level,
+        "delay_warnings": warnings,
+    }
+
+
+def compute_booking_reminders(
+    travel_date: date,
+    reference_date: date | None = None,
+    has_next_day_leg2: bool = False,
+) -> BookingWindowInfo:
+    """Compute Indian Railways 60-day ARP (08:00 IST) and Tatkal opening reminders (10:00/11:00 IST)."""
+    ref = reference_date or date.today()
+    arp_date = travel_date - timedelta(days=TRAIN_BOOKING_WINDOW_DAYS)
+    days_until_open = max(0, (arp_date - ref).days)
+    arp_is_open = ref >= arp_date
+    tatkal_date = travel_date - timedelta(days=1)
+    leg2_tatkal = travel_date if has_next_day_leg2 else None
+
+    return BookingWindowInfo(
+        travel_date=travel_date.isoformat(),
+        arp_open_date=arp_date.isoformat(),
+        arp_open_ist=f"{arp_date.isoformat()} 08:00 IST",
+        arp_is_open=arp_is_open,
+        arp_days_until_open=days_until_open,
+        tatkal_date=tatkal_date.isoformat(),
+        tatkal_ac_open_ist=f"{tatkal_date.isoformat()} 10:00 IST",
+        tatkal_non_ac_open_ist=f"{tatkal_date.isoformat()} 11:00 IST",
+        leg2_tatkal_date=leg2_tatkal.isoformat() if leg2_tatkal else None,
+        leg2_tatkal_ac_open_ist=f"{leg2_tatkal.isoformat()} 10:00 IST" if leg2_tatkal else None,
+        leg2_tatkal_non_ac_open_ist=f"{leg2_tatkal.isoformat()} 11:00 IST" if leg2_tatkal else None,
+    )
+
+
 def score_routes(
     candidates: list[RouteOption],
     preference: PreferenceMode = "balanced",
+    depart_after: str | None = None,
+    depart_before: str | None = None,
+    arrive_after: str | None = None,
+    arrive_before: str | None = None,
+    prefer_overnight: bool = False,
 ) -> list[RouteOption]:
-    """Normalize cost/time across candidates, apply preference weights, and rank routes."""
+    """Normalize cost/time across candidates, apply preference & time-window weights, and rank routes."""
     if not candidates:
         return []
+
+    dep_after_min = _parse_optional_hhmm(depart_after)
+    dep_before_min = _parse_optional_hhmm(depart_before)
+    arr_after_min = _parse_optional_hhmm(arrive_after)
+    arr_before_min = _parse_optional_hhmm(arrive_before)
+    has_window = any(
+        x is not None for x in (dep_after_min, dep_before_min, arr_after_min, arr_before_min)
+    )
 
     weights = PREFERENCE_WEIGHTS[preference]
     min_cost = min(route.total_cost_inr for route in candidates)
@@ -342,16 +559,53 @@ def score_routes(
     for route in candidates:
         norm_cost = _normalize(route.total_cost_inr, min_cost, max_cost)
         norm_time = _normalize(float(route.total_duration_minutes), float(min_time), float(max_time))
-        composite = (
+
+        dep_m = _parse_hhmm_minutes(route.transit_leg.departure_time)
+        arr_str = (
+            route.connecting_leg.arrival_time
+            if route.connecting_leg is not None
+            else route.transit_leg.arrival_time
+        )
+        arr_m = _parse_hhmm_minutes(arr_str)
+
+        dep_out = _minutes_outside_window(dep_m, dep_after_min, dep_before_min)
+        arr_out = _minutes_outside_window(arr_m, arr_after_min, arr_before_min)
+        total_out = dep_out + arr_out
+        win_match = total_out == 0
+        # Soft penalty grows sharply beyond 30m outside requested window (capped at 1.2)
+        win_penalty = round(min(1.2, (total_out / 180.0)), 4) if has_window and total_out > 0 else 0.0
+
+        overnight_bonus = 0.0
+        if prefer_overnight:
+            dep_hr = dep_m // 60
+            arr_hr = arr_m // 60
+            if (20 <= dep_hr <= 23) and (5 <= arr_hr <= 10):
+                overnight_bonus = -0.18
+            elif (19 <= dep_hr <= 23) or (5 <= arr_hr <= 10):
+                overnight_bonus = -0.06
+
+        composite = max(
+            0.0,
             weights["cost"] * norm_cost
             + weights["time"] * norm_time
             + weights["waitlist"] * route.waitlist_penalty
+            + win_penalty
+            + overnight_bonus,
         )
-        scored.append(route.model_copy(update={"score": round(composite, 4)}))
+        scored.append(
+            route.model_copy(
+                update={
+                    "score": round(composite, 4),
+                    "time_window_match": win_match,
+                    "time_window_penalty": win_penalty,
+                }
+            )
+        )
 
     scored.sort(
         key=lambda r: (
             0 if r.transfer_hub is None else 1,
+            0 if r.time_window_match else 1,
             r.score,
             r.total_cost_inr,
             r.total_duration_minutes,
@@ -368,7 +622,7 @@ def _fetch_transit_legs(
     dest_hub: Hub,
     travel_date: date,
     train_provider: TrainProvider,
-    flight_provider: FlightProvider,
+    flight_provider: FlightProvider | None = None,
     preferred_classes: tuple[str, ...] | None = None,
     max_transit_fare_inr: float | None = None,
     max_classes_per_train: int | None = None,
@@ -387,6 +641,8 @@ def _fetch_transit_legs(
         if "strict_classes" in params:
             kwargs["strict_classes"] = strict_classes
         return train_provider.search_trains(origin_hub, dest_hub, travel_date, **kwargs)  # type: ignore[arg-type]
+    if flight_provider is None:
+        return []
     return flight_provider.search_flights(origin_hub, dest_hub, travel_date)
 
 
@@ -399,6 +655,7 @@ def _append_route_option(
     leg: TransitLeg,
     max_budget_inr: float | None,
     wl_fallback_rail: list[RouteOption] | None = None,
+    travel_date: date | None = None,
 ) -> str:
     """Assemble and append a RouteOption if viable and within budget."""
     total_cost = round(
@@ -415,6 +672,15 @@ def _append_route_option(
         + last_mile_leg.duration_minutes
     )
     penalty = calculate_waitlist_penalty(leg.availability)
+    meta = _compute_route_timing_and_risk(
+        o_hub=o_hub,
+        d_hub=d_hub,
+        first_mile_leg=first_mile_leg,
+        last_mile_leg=last_mile_leg,
+        leg1=leg,
+        buffer_minutes=buffer_minutes,
+        travel_date=travel_date or date.today(),
+    )
     option = RouteOption(
         origin_hub=o_hub,
         dest_hub=d_hub,
@@ -427,6 +693,7 @@ def _append_route_option(
         waitlist_penalty=penalty,
         score=0.0,
         rank=0,
+        **meta,  # type: ignore[arg-type]
     )
     if not is_viable_availability(leg.availability):
         if (
@@ -549,6 +816,7 @@ def _append_two_part_route(
     wait_minutes: int,
     max_budget_inr: float | None,
     wl_fallback_rail: list[RouteOption] | None = None,
+    travel_date: date | None = None,
 ) -> str:
     """Assemble and append a 2-part rail RouteOption via mid_hub."""
     if wait_minutes < MIN_CONNECTING_BUFFER_MINUTES or wait_minutes > MAX_CONNECTING_WAIT_MINUTES:
@@ -573,6 +841,18 @@ def _append_two_part_route(
     p2 = calculate_waitlist_penalty(leg2.availability)
     penalty = round(max(p1, p2) + 0.15 * min(p1, p2) + 0.08, 4)
 
+    meta = _compute_route_timing_and_risk(
+        o_hub=o_hub,
+        d_hub=d_hub,
+        first_mile_leg=first_mile_leg,
+        last_mile_leg=last_mile_leg,
+        leg1=leg1,
+        buffer_minutes=buffer_minutes,
+        travel_date=travel_date or date.today(),
+        transfer_hub=mid_hub,
+        leg2=leg2,
+        transfer_buffer_minutes=wait_minutes,
+    )
     option = RouteOption(
         origin_hub=o_hub,
         dest_hub=d_hub,
@@ -588,6 +868,7 @@ def _append_two_part_route(
         waitlist_penalty=penalty,
         score=0.0,
         rank=0,
+        **meta,  # type: ignore[arg-type]
     )
     if not (is_viable_availability(leg1.availability) and is_viable_availability(leg2.availability)):
         if (
@@ -694,6 +975,7 @@ def _search_two_part_rail_routes(
                         wait_min,
                         max_budget_inr,
                         wl_fallback_rail,
+                        travel_date=query_date,
                     )
                     if status == "added":
                         seen_keys.add(key)
@@ -853,7 +1135,7 @@ def _search_two_part_rail_routes(
                 mid_hub,
                 query_date,
                 trains,
-                flights=None,  # type: ignore[arg-type]
+                flight_provider=None,
                 preferred_classes=effective_classes,
                 max_transit_fare_inr=max_budget_inr,
                 max_classes_per_train=max_classes_per_train,
@@ -881,7 +1163,7 @@ def _search_two_part_rail_routes(
                         d_hub,
                         leg2_date,
                         trains,
-                        flights=None,  # type: ignore[arg-type]
+                        flight_provider=None,
                         preferred_classes=effective_classes,
                         max_transit_fare_inr=max_budget_inr,
                         max_classes_per_train=max_classes_per_train,
@@ -922,6 +1204,12 @@ def optimize_routes(
     preferred_classes: tuple[str, ...] | None = None,
     max_classes_per_train: int | None = None,
     strict_classes: bool = False,
+    depart_after: str | None = None,
+    depart_before: str | None = None,
+    arrive_after: str | None = None,
+    arrive_before: str | None = None,
+    time_filter_strict: bool = False,
+    prefer_overnight: bool = False,
     hub_provider: HubProvider | None = None,
     taxi_provider: TaxiProvider | None = None,
     train_provider: TrainProvider | None = None,
@@ -929,6 +1217,12 @@ def optimize_routes(
     reference_date: date | None = None,
 ) -> OptimizationResult:
     """Filter origin & destination hubs by radius, assemble 3-leg routes, and rank."""
+    # Validate time-window syntax up front before any hub or API calls
+    _parse_optional_hhmm(depart_after)
+    _parse_optional_hhmm(depart_before)
+    _parse_optional_hhmm(arrive_after)
+    _parse_optional_hhmm(arrive_before)
+
     ref_date = reference_date or date.today()
     query_date = travel_date or (ref_date + timedelta(days=1))
     days_ahead = (query_date - ref_date).days
@@ -946,6 +1240,15 @@ def optimize_routes(
     hubs_dir = hub_provider or get_hub_provider()
     origin_loc = hubs_dir.resolve_city(origin_city)
     dest_loc = hubs_dir.resolve_city(destination_city)
+    if (
+        origin_loc.name.strip().lower() == dest_loc.name.strip().lower()
+        and haversine_km(
+            (origin_loc.latitude, origin_loc.longitude),
+            (dest_loc.latitude, dest_loc.longitude),
+        )
+        < 1.0
+    ):
+        raise ValueError("Origin and destination cities must be different.")
     all_hubs = hubs_dir.load_hubs()
 
     origin_coords = (origin_loc.latitude, origin_loc.longitude)
@@ -971,6 +1274,43 @@ def optimize_routes(
         max_radius_km=dest_radius_km,
         side="destination",
     )
+
+    # Dynamic railways.db station enrichment for non-CSV towns/cities lacking a curated hub nearby
+    if hasattr(hubs_dir, "nearby_db_rail_hubs"):
+        existing_codes = {h.code for h in all_hubs}
+        has_near_origin_rail = any(
+            h.mode == "rail" and (h.distance_from_origin_km or 999.0) <= 20.0
+            for h in included_origins
+        )
+        has_near_dest_rail = any(
+            h.mode == "rail" and (h.distance_from_destination_km or 999.0) <= 20.0
+            for h in included_dests
+        )
+        added_db_hubs: list[Hub] = []
+        if not has_near_origin_rail:
+            extra_o = hubs_dir.nearby_db_rail_hubs(  # type: ignore[attr-defined]
+                origin_coords, origin_radius_km, existing_codes=existing_codes, min_trains=4, limit=4
+            )
+            for h in extra_o:
+                dist = round(haversine_km(origin_coords, (h.latitude, h.longitude)), 1)
+                included_origins.append(h.model_copy(update={"distance_from_origin_km": dist}))
+                added_db_hubs.append(h)
+                existing_codes.add(h.code)
+            if extra_o:
+                included_origins.sort(key=lambda h: h.distance_from_origin_km or 0.0)
+        if not has_near_dest_rail:
+            extra_d = hubs_dir.nearby_db_rail_hubs(  # type: ignore[attr-defined]
+                dest_coords, dest_radius_km, existing_codes=existing_codes, min_trains=4, limit=4
+            )
+            for h in extra_d:
+                dist = round(haversine_km(dest_coords, (h.latitude, h.longitude)), 1)
+                included_dests.append(h.model_copy(update={"distance_from_destination_km": dist}))
+                added_db_hubs.append(h)
+                existing_codes.add(h.code)
+            if extra_d:
+                included_dests.sort(key=lambda h: h.distance_from_destination_km or 0.0)
+        if added_db_hubs:
+            all_hubs = [*all_hubs, *added_db_hubs]
 
     first_mile_tool = taxi_provider or get_taxi_provider()
     trains = train_provider or get_train_provider()
@@ -1045,9 +1385,44 @@ def optimize_routes(
     rail_pairs = [(o, d) for o, d in hub_pairs if o.mode == "rail"]
     flight_pairs = [(o, d) for o, d in hub_pairs if o.mode == "flight"]
 
+    # Run flight queries concurrently alongside prioritized rail batch discovery/checks
+    flight_future: Future[list[tuple[Hub, Hub, list[TransitLeg]]]] | None = None
+    flight_pool: ThreadPoolExecutor | None = None
+    flight_warnings: list[str] = []
+    use_prioritized_rail = bool(
+        rail_pairs and hasattr(trains, "discover_trains") and hasattr(trains, "fetch_prioritized_batch")
+    )
+
+    if use_prioritized_rail and flight_pairs:
+        flight_tasks: list[tuple[Hub, Hub, float | None]] = []
+        for o_hub, d_hub in flight_pairs:
+            fm, lm = _get_transfers(o_hub, d_hub)
+            rem_b: float | None = None
+            if max_budget_inr is not None:
+                rem_b = round(max_budget_inr - (fm.cost_inr + lm.cost_inr), 2)
+                if rem_b <= 0:
+                    continue
+                if rem_b < 1500.0:
+                    flight_warnings.append(
+                        f"Skipped flight search {o_hub.code}->{d_hub.code} to save credits "
+                        f"(remaining budget ₹{rem_b:,.0f} < ₹1,500)."
+                    )
+                    continue
+            flight_tasks.append((o_hub, d_hub, rem_b))
+
+        if flight_tasks:
+            def _fetch_all_flights() -> list[tuple[Hub, Hub, list[TransitLeg]]]:
+                out_f: list[tuple[Hub, Hub, list[TransitLeg]]] = []
+                for fo, fd, _rem in flight_tasks:
+                    out_f.append((fo, fd, flights.search_flights(fo, fd, query_date)))
+                return out_f
+
+            flight_pool = ThreadPoolExecutor(max_workers=1)
+            flight_future = flight_pool.submit(_fetch_all_flights)
+
     # When provider supports local discovery + prioritized batching, rank trains globally
-    # by nearby station proximity, cap to max_trains_total (20), and enforce 10 req/min.
-    if rail_pairs and hasattr(trains, "discover_trains") and hasattr(trains, "fetch_prioritized_batch"):
+    # by nearby station proximity, cap to max_trains_total (20), and enforce rate limit.
+    if use_prioritized_rail:
         scored_rail_tasks: list[tuple[float, Hub, Hub, dict[str, object], float | None]] = []
         discovery_deferred = 0
         discovery_retry = 0
@@ -1069,6 +1444,8 @@ def optimize_routes(
             except RuntimeError as exc:
                 msg = str(exc).lower()
                 if "authentication failed" in msg or "402" in msg:
+                    if flight_pool is not None:
+                        flight_pool.shutdown(wait=False, cancel_futures=True)
                     raise
                 if "429" in msg or "rate limit" in msg:
                     discovery_deferred = len(rail_pairs) - pair_idx
@@ -1112,7 +1489,15 @@ def optimize_routes(
             fm, lm = _get_transfers(o_hub, d_hub)
             if (
                 _append_route_option(
-                    candidates, o_hub, d_hub, fm, lm, leg, max_budget_inr, wl_fallback_rail
+                    candidates,
+                    o_hub,
+                    d_hub,
+                    fm,
+                    lm,
+                    leg,
+                    max_budget_inr,
+                    wl_fallback_rail,
+                    travel_date=query_date,
                 )
                 == "filtered_unviable"
             ):
@@ -1120,9 +1505,42 @@ def optimize_routes(
 
         if deferred_rail_checks > 0:
             warnings.append(
-                f"Checked nearest live availability within the 10 req/min free-tier limit; "
+                f"Checked nearest live availability within the rate limit; "
+                f"{deferred_rail_checks} check(s) deferred — retry after {retry_after_seconds}s."
             )
-        remaining_pairs = flight_pairs
+
+        warnings.extend(flight_warnings)
+        if flight_future is not None:
+            try:
+                for fo, fd, legs_f in flight_future.result():
+                    fm, lm = _get_transfers(fo, fd)
+                    for leg in legs_f:
+                        if (
+                            _append_route_option(
+                                candidates,
+                                fo,
+                                fd,
+                                fm,
+                                lm,
+                                leg,
+                                max_budget_inr,
+                                wl_fallback_rail,
+                                travel_date=query_date,
+                            )
+                            == "filtered_unviable"
+                        ):
+                            filtered_unviable += 1
+            except RuntimeError as exc:
+                msg = str(exc).lower()
+                if "authentication failed" in msg or "limit" in msg:
+                    raise
+                pair_errors.append(f"flights: {exc}")
+            finally:
+                if flight_pool is not None:
+                    flight_pool.shutdown(wait=False)
+        elif flight_pool is not None:
+            flight_pool.shutdown(wait=False)
+        remaining_pairs = []
     else:
         remaining_pairs = hub_pairs
 
@@ -1179,6 +1597,7 @@ def optimize_routes(
                     leg,
                     max_budget_inr,
                     wl_fallback_rail,
+                    travel_date=query_date,
                 )
                 == "filtered_unviable"
             ):
@@ -1241,7 +1660,50 @@ def optimize_routes(
             raise RuntimeError(pair_errors[0])
         warnings.append(f"Some hub pairs returned errors ({len(pair_errors)} skipped).")
 
-    ranked_routes = score_routes(candidates, preference=preference)
+    ranked_routes = score_routes(
+        candidates,
+        preference=preference,
+        depart_after=depart_after,
+        depart_before=depart_before,
+        arrive_after=arrive_after,
+        arrive_before=arrive_before,
+        prefer_overnight=prefer_overnight,
+    )
+    has_time_window = any(
+        bool(v and v.strip()) for v in (depart_after, depart_before, arrive_after, arrive_before)
+    )
+    if has_time_window:
+        matching = [r for r in ranked_routes if r.time_window_match]
+        if time_filter_strict:
+            dropped = len(ranked_routes) - len(matching)
+            ranked_routes = [
+                r.model_copy(update={"rank": idx})
+                for idx, r in enumerate(matching, start=1)
+            ]
+            if dropped > 0:
+                warnings.append(
+                    f"Strict time window hid {dropped} route(s) outside your requested departure/arrival window."
+                )
+        elif not matching and ranked_routes:
+            warnings.append(
+                "No routes fell strictly inside your time window; showing closest alternatives ranked by window fit."
+            )
+
+    has_next_day_leg2 = any(
+        r.transfer_hub is not None
+        and r.connecting_leg is not None
+        and _leg1_arrival_datetime(
+            query_date, r.transit_leg.departure_time, r.transit_leg.duration_minutes
+        ).date()
+        > query_date
+        for r in ranked_routes
+    )
+    booking_info = compute_booking_reminders(
+        query_date,
+        reference_date=ref_date,
+        has_next_day_leg2=has_next_day_leg2,
+    )
+
     return OptimizationResult(
         origin_city=origin_loc,
         destination_city=dest_loc,
@@ -1253,5 +1715,6 @@ def optimize_routes(
         days_ahead=days_ahead,
         deferred_rail_checks=deferred_rail_checks,
         retry_after_seconds=retry_after_seconds,
+        booking_info=booking_info,
         warnings=warnings,
     )

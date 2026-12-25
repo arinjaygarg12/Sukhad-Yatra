@@ -1,0 +1,17 @@
+{
+  "name": "Sukhad Yatra — Pan-India Journey Optimizer",
+  "short_name": "Sukhad Yatra",
+  "description": "Find practical train and flight routes across India including nearby station alternatives and 2-leg connecting journeys.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0A1110",
+  "theme_color": "#0F766E",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
