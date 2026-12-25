@@ -133,6 +133,22 @@ class TransitLeg(BaseModel):
     cabin_or_class: str
 
 
+class BookingWindowInfo(BaseModel):
+    """Advance booking (ARP) and Tatkal opening schedule in IST."""
+
+    travel_date: str
+    arp_open_date: str
+    arp_open_ist: str
+    arp_is_open: bool
+    arp_days_until_open: int = 0
+    tatkal_date: str
+    tatkal_ac_open_ist: str
+    tatkal_non_ac_open_ist: str
+    leg2_tatkal_date: str | None = None
+    leg2_tatkal_ac_open_ist: str | None = None
+    leg2_tatkal_non_ac_open_ist: str | None = None
+
+
 class RouteOption(BaseModel):
     """Scored 3-leg (or 2-part broken rail) door-to-door route."""
 
@@ -145,6 +161,14 @@ class RouteOption(BaseModel):
     connecting_leg: TransitLeg | None = None
     transfer_buffer_minutes: int = Field(default=0, ge=0)
     buffer_minutes: int = Field(ge=0)
+    recommended_buffer_minutes: int = Field(default=0, ge=0)
+    leave_home_time: str = ""
+    reach_hub_by_time: str = ""
+    final_arrival_time: str = ""
+    time_window_match: bool = True
+    time_window_penalty: float = Field(default=0.0, ge=0.0)
+    delay_risk_level: Literal["low", "moderate", "high"] = "low"
+    delay_warnings: list[str] = Field(default_factory=list)
     total_cost_inr: float = Field(ge=0.0)
     total_duration_minutes: int = Field(gt=0)
     waitlist_penalty: float = Field(ge=0.0)
@@ -165,4 +189,5 @@ class OptimizationResult(BaseModel):
     days_ahead: int = 0
     deferred_rail_checks: int = 0
     retry_after_seconds: int = 0
+    booking_info: BookingWindowInfo | None = None
     warnings: list[str] = Field(default_factory=list)

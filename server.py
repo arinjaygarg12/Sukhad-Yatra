@@ -223,6 +223,12 @@ class OptimizeRequest(BaseModel):
     preferred_classes: list[str] | None = None
     max_classes_per_train: int | None = Field(default=None, ge=1, le=6)
     strict_classes: bool = False
+    depart_after: str | None = Field(default=None, max_length=5)
+    depart_before: str | None = Field(default=None, max_length=5)
+    arrive_after: str | None = Field(default=None, max_length=5)
+    arrive_before: str | None = Field(default=None, max_length=5)
+    time_filter_strict: bool = False
+    prefer_overnight: bool = False
     max_rail_pairs: int = Field(default=MAX_RAIL_PAIRS, ge=1, le=20)
     max_trains_total: int = Field(default=MAX_TRAINS_TOTAL, ge=1, le=40)
     use_mock: bool = False
@@ -389,6 +395,12 @@ def optimize_endpoint(req: OptimizeRequest, response: Response) -> dict[str, obj
             preferred_classes=pref_classes,
             max_classes_per_train=req.max_classes_per_train,
             strict_classes=req.strict_classes,
+            depart_after=req.depart_after,
+            depart_before=req.depart_before,
+            arrive_after=req.arrive_after,
+            arrive_before=req.arrive_before,
+            time_filter_strict=req.time_filter_strict,
+            prefer_overnight=req.prefer_overnight,
             train_provider=get_train_provider(force_mock=req.use_mock),
             flight_provider=get_flight_provider(force_mock=req.use_mock),
         )

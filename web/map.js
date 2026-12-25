@@ -8,7 +8,7 @@ import {
   MAJOR_RIVERS,
   REFERENCE_CITIES,
   SRI_LANKA_OUTLINE,
-} from "/static/india_geo.js?v=4";
+} from "/static/india_geo.js?v=5";
 
 const INDIA_BOUNDS = {
   minLon: 66.8,

@@ -287,3 +287,102 @@ def test_server_new_endpoints_and_static_web_serving(monkeypatch: pytest.MonkeyP
     assert client.get("/manifest.json").status_code == 200
     assert client.get("/sw.js").status_code == 200
     assert client.get("/icon.svg").status_code == 200
+
+
+def test_time_window_scoring_and_overnight_wrap() -> None:
+    from optimizer import (
+        _minutes_outside_window,
+        _parse_optional_hhmm,
+        compute_booking_reminders,
+        optimize_routes,
+    )
+
+    assert _minutes_outside_window(_parse_optional_hhmm("22:30"), _parse_optional_hhmm("20:00"), _parse_optional_hhmm("06:00")) == 0
+    assert _minutes_outside_window(_parse_optional_hhmm("04:15"), _parse_optional_hhmm("20:00"), _parse_optional_hhmm("06:00")) == 0
+    assert _minutes_outside_window(_parse_optional_hhmm("14:00"), _parse_optional_hhmm("20:00"), _parse_optional_hhmm("06:00")) > 0
+
+    with pytest.raises(ValueError, match="Invalid time"):
+        _parse_optional_hhmm("25:99")
+
+    # Soft time window biases matching evening/overnight departures ahead
+    ref = date(2026, 12, 25)  # winter fog season
+    res_soft = optimize_routes(
+        origin_city="Ropar",
+        destination_city="Lucknow",
+        travel_date=ref + timedelta(days=10),
+        mode_filter="rail",
+        depart_after="20:00",
+        depart_before="06:00",
+        prefer_overnight=True,
+        time_filter_strict=False,
+        hub_provider=CSVHubProvider(enable_remote_geocoding=False),
+        train_provider=MockTrainProvider(),
+        flight_provider=MockFlightProvider(),
+        reference_date=ref,
+    )
+    assert res_soft.routes
+    assert res_soft.routes[0].time_window_match is True
+    assert res_soft.routes[0].leave_home_time
+    assert res_soft.routes[0].reach_hub_by_time
+    assert res_soft.routes[0].final_arrival_time
+    assert res_soft.routes[0].recommended_buffer_minutes >= 35  # winter fog buffer
+    assert any("fog" in w.lower() for w in res_soft.routes[0].delay_warnings)
+
+    # Strict filter hides routes outside window
+    res_strict = optimize_routes(
+        origin_city="Ropar",
+        destination_city="Lucknow",
+        travel_date=ref + timedelta(days=10),
+        mode_filter="rail",
+        depart_after="20:00",
+        depart_before="06:00",
+        time_filter_strict=True,
+        hub_provider=CSVHubProvider(enable_remote_geocoding=False),
+        train_provider=MockTrainProvider(),
+        flight_provider=MockFlightProvider(),
+        reference_date=ref,
+    )
+    assert res_strict.routes
+    assert all(r.time_window_match for r in res_strict.routes)
+
+    # Tatkal & 60-day ARP reminders
+    info_open = compute_booking_reminders(ref + timedelta(days=10), reference_date=ref)
+    assert info_open.arp_is_open is True
+    assert info_open.tatkal_ac_open_ist.endswith("10:00 IST")
+    assert info_open.tatkal_non_ac_open_ist.endswith("11:00 IST")
+
+    info_future = compute_booking_reminders(ref + timedelta(days=75), reference_date=ref)
+    assert info_future.arp_is_open is False
+    assert info_future.arp_days_until_open == 15
+    assert info_future.arp_open_ist.endswith("08:00 IST")
+
+
+def test_api_optimize_accepts_time_window_and_returns_reminders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    import server
+
+    monkeypatch.delenv("APP_CLIENT_TOKEN", raising=False)
+    server._reset_rate_limiter()
+    client = TestClient(server.app)
+
+    resp = client.post(
+        "/api/optimize",
+        json={
+            "origin_city": "Ropar",
+            "destination_city": "Lucknow",
+            "travel_date": (date.today() + timedelta(days=10)).isoformat(),
+            "mode_filter": "rail",
+            "depart_after": "20:00",
+            "depart_before": "06:00",
+            "prefer_overnight": True,
+            "use_mock": True,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["booking_info"]["tatkal_ac_open_ist"].endswith("10:00 IST")
+    assert body["routes"][0]["time_window_match"] is True
+    assert body["routes"][0]["reach_hub_by_time"]

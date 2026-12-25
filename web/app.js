@@ -1,7 +1,7 @@
 // Sukhad Yatra Web App — client state, pan-India autocomplete, route cards, hubs & comparison.
 
-import { fetchMeta, fetchNearbyHubs, optimizeRoutes, searchCities } from "/static/api.js?v=4";
-import { IndiaAtlasMap } from "/static/map.js?v=4";
+import { fetchMeta, fetchNearbyHubs, optimizeRoutes, searchCities } from "/static/api.js?v=5";
+import { IndiaAtlasMap } from "/static/map.js?v=5";
 
 const POPULAR_CORRIDORS = [
   { from: "Ropar", to: "Lucknow", note: "Punjab → UP · Nearby hubs" },
@@ -17,6 +17,14 @@ const CLASS_PRESETS = {
   ac: ["3E", "3A", "2A", "1A"],
   chair: ["2S", "CC", "EC"],
   all: ["SL", "2S", "3E", "3A", "2A", "1A", "CC", "EC"],
+};
+
+const TIME_PRESETS = {
+  any: { da: "", db: "", aa: "", ab: "", ov: false },
+  morning: { da: "05:00", db: "12:00", aa: "", ab: "", ov: false },
+  afternoon: { da: "12:00", db: "17:00", aa: "", ab: "", ov: false },
+  evening: { da: "17:00", db: "21:00", aa: "", ab: "", ov: false },
+  overnight: { da: "20:00", db: "06:00", aa: "", ab: "10:30", ov: true },
 };
 
 const STORAGE_KEYS = {
@@ -40,6 +48,12 @@ const state = {
   maxBudget: "",
   classes: new Set(["SL", "3A"]),
   strictClasses: false,
+  departAfter: "",
+  departBefore: "",
+  arriveAfter: "",
+  arriveBefore: "",
+  preferOvernight: false,
+  timeFilterStrict: false,
   useMock: false,
   remoteGeo: true,
   result: null,
@@ -188,12 +202,20 @@ function syncDateWindowBadge() {
   });
 }
 
+function hasActiveTimeWindow() {
+  return Boolean(
+    state.departAfter || state.departBefore || state.arriveAfter || state.arriveBefore || state.preferOvernight
+  );
+}
+
 function updateActiveFilterCount() {
   let count = 0;
   if (state.originRadiusKm !== 80) count++;
   if (state.destRadiusKm !== 80) count++;
   if (state.maxBudget !== "") count++;
   if (state.strictClasses) count++;
+  if (hasActiveTimeWindow()) count++;
+  if (state.timeFilterStrict) count++;
   const def = new Set(["SL", "3A"]);
   if (state.classes.size !== def.size || [...state.classes].some((c) => !def.has(c))) count++;
 
@@ -212,6 +234,12 @@ function syncUrlParams() {
   if (state.originRadiusKm !== 80) params.set("or", String(state.originRadiusKm));
   if (state.destRadiusKm !== 80) params.set("dr", String(state.destRadiusKm));
   if (state.maxBudget) params.set("budget", String(state.maxBudget));
+  if (state.departAfter) params.set("da", state.departAfter);
+  if (state.departBefore) params.set("db", state.departBefore);
+  if (state.arriveAfter) params.set("aa", state.arriveAfter);
+  if (state.arriveBefore) params.set("ab", state.arriveBefore);
+  if (state.preferOvernight) params.set("ov", "1");
+  if (state.timeFilterStrict) params.set("tws", "1");
   if (state.useMock) params.set("mock", "1");
   const next = `${window.location.pathname}?${params.toString()}`;
   window.history.replaceState(null, "", next);
@@ -229,6 +257,12 @@ function loadFromUrlParams() {
   if (params.get("or")) state.originRadiusKm = Math.max(10, Math.min(250, Number(params.get("or")) || 80));
   if (params.get("dr")) state.destRadiusKm = Math.max(10, Math.min(250, Number(params.get("dr")) || 80));
   if (params.get("budget")) state.maxBudget = params.get("budget");
+  if (params.get("da")) state.departAfter = params.get("da");
+  if (params.get("db")) state.departBefore = params.get("db");
+  if (params.get("aa")) state.arriveAfter = params.get("aa");
+  if (params.get("ab")) state.arriveBefore = params.get("ab");
+  if (params.get("ov") === "1") state.preferOvernight = true;
+  if (params.get("tws") === "1") state.timeFilterStrict = true;
   if (params.get("mock") === "1") state.useMock = true;
   return Boolean(params.get("from") && params.get("to") && params.get("autorun") === "1");
 }
@@ -430,6 +464,7 @@ function renderEmptyState() {
   $("resultsToolbar").classList.add("hidden");
   $("btnSaveSearch").classList.add("hidden");
   $("cacheBadge").classList.add("hidden");
+  $("bookingReminderHost").innerHTML = "";
   $("routesTabCount").textContent = "0";
 
   const recent = readJsonStore(STORAGE_KEYS.recent, []);
@@ -507,6 +542,91 @@ function renderLoadingSkeletons() {
     .join("");
 }
 
+function formatIcsUtc(dateStr, hhmmIST) {
+  // Convert IST (UTC+05:30) date + HH:MM to UTC YYYYMMDDTHHMMSSZ for .ics calendar import
+  const [y, m, d] = String(dateStr).split("-").map(Number);
+  const [hh, mm] = String(hhmmIST).split(":").map(Number);
+  const utcMs = Date.UTC(y, (m || 1) - 1, d || 1, hh || 0, mm || 0) - 330 * 60000;
+  const dt = new Date(utcMs);
+  return `${dt.getUTCFullYear()}${String(dt.getUTCMonth() + 1).padStart(2, "0")}${String(dt.getUTCDate()).padStart(2, "0")}T${String(dt.getUTCHours()).padStart(2, "0")}${String(dt.getUTCMinutes()).padStart(2, "0")}00Z`;
+}
+
+function downloadReminderIcs(info, kind) {
+  if (!info) return;
+  const isArp = kind === "arp";
+  const targetDate = isArp ? info.arp_open_date : info.tatkal_date;
+  const targetTime = isArp ? "07:55" : "09:55";
+  const endTime = isArp ? "08:15" : "11:15";
+  const originName = state.result?.origin_city?.name || state.origin;
+  const destName = state.result?.destination_city?.name || state.dest;
+  const summary = isArp
+    ? `IRCTC 60-day Booking Opens: ${originName} to ${destName}`
+    : `Tatkal Booking (AC 10:00 / SL 11:00 IST): ${originName} to ${destName}`;
+  const desc = isArp
+    ? `General ARP opens at 08:00 IST for journey on ${info.travel_date}.`
+    : `AC Tatkal opens at 10:00 IST and Non-AC (SL/2S) opens at 11:00 IST for journey on ${info.travel_date}.`;
+
+  const ics = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Sukhad Yatra//Booking Reminder//EN",
+    "BEGIN:VEVENT",
+    `UID:${kind}-${targetDate}-${Date.now()}@sukhadyatra`,
+    `DTSTART:${formatIcsUtc(targetDate, targetTime)}`,
+    `DTEND:${formatIcsUtc(targetDate, endTime)}`,
+    `SUMMARY:${summary}`,
+    `DESCRIPTION:${desc}`,
+    "BEGIN:VALARM",
+    "ACTION:DISPLAY",
+    `DESCRIPTION:${summary}`,
+    "TRIGGER:-PT5M",
+    "END:VALARM",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+
+  const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `sukhad-yatra-${kind}-${targetDate}.ics`;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(a.href);
+    a.remove();
+  }, 500);
+  showToast("Calendar reminder downloaded (.ics)");
+}
+
+function renderBookingReminders(info) {
+  const host = $("bookingReminderHost");
+  if (!info || state.mode === "flight") {
+    host.innerHTML = "";
+    return;
+  }
+  const arpHtml = info.arp_is_open
+    ? `<span class="reminder-chip">ARP Open</span>`
+    : `<span class="reminder-chip is-wait">ARP opens ${esc(info.arp_open_date)} · 08:00 IST (${info.arp_days_until_open}d)</span>`;
+  const leg2Html = info.leg2_tatkal_date
+    ? `<span>· Leg 2 Tatkal: <strong>${esc(info.leg2_tatkal_date)}</strong></span>`
+    : "";
+  const remindKind = info.arp_is_open ? "tatkal" : "arp";
+  const remindLabel = info.arp_is_open ? "Tatkal .ics" : "ARP .ics";
+
+  host.innerHTML = `
+    <div class="reminder-strip">
+      <div class="reminder-items">
+        ${arpHtml}
+        <span>Tatkal AC: <strong>${esc(info.tatkal_date)} · 10:00 IST</strong></span>
+        <span>Non-AC: <strong>11:00 IST</strong></span>
+        ${leg2Html}
+      </div>
+      <button type="button" class="link-mini" id="btnDownloadIcs">+ ${remindLabel} reminder</button>
+    </div>`;
+  const btn = $("btnDownloadIcs");
+  if (btn) btn.addEventListener("click", () => downloadReminderIcs(info, remindKind));
+}
+
 function getFilteredSortedRoutes() {
   const routes = state.result?.routes || [];
   let list = routes.map((route, originalIdx) => ({ route, originalIdx }));
@@ -515,6 +635,8 @@ function getFilteredSortedRoutes() {
   else if (state.resultFilter === "transfer") list = list.filter((x) => Boolean(x.route.transfer_hub));
   else if (state.resultFilter === "confirmed") {
     list = list.filter((x) => ["AVL", "CNF"].includes(x.route.transit_leg.availability.status_type));
+  } else if (state.resultFilter === "window") {
+    list = list.filter((x) => x.route.time_window_match !== false);
   } else if (state.resultFilter === "rail") list = list.filter((x) => x.route.transit_leg.mode === "rail");
   else if (state.resultFilter === "flight") list = list.filter((x) => x.route.transit_leg.mode === "flight");
 
@@ -525,6 +647,12 @@ function getFilteredSortedRoutes() {
     list.sort((a, b) =>
       a.route.transit_leg.departure_time.localeCompare(b.route.transit_leg.departure_time)
     );
+  } else if (state.sortBy === "arr") {
+    list.sort((a, b) => {
+      const aArr = a.route.connecting_leg ? a.route.connecting_leg.arrival_time : a.route.transit_leg.arrival_time;
+      const bArr = b.route.connecting_leg ? b.route.connecting_leg.arrival_time : b.route.transit_leg.arrival_time;
+      return aArr.localeCompare(bArr);
+    });
   } else {
     list.sort((a, b) => a.route.rank - b.route.rank);
   }
@@ -609,6 +737,7 @@ function renderResults() {
   );
   $("btnSaveSearch").classList.remove("hidden");
 
+  renderBookingReminders(state.result.booking_info);
   renderKpis(allRoutes);
   renderHubsPanel(state.result);
   renderComparePanel(allRoutes);
@@ -668,6 +797,14 @@ function renderResults() {
         );
       }
       tags.push(`<span class="tag-pill tag-cls">${esc(t1.cabin_or_class)}</span>`);
+      if (hasActiveTimeWindow() && route.time_window_match === false) {
+        tags.push(`<span class="tag-pill tag-win-miss">Off-window</span>`);
+      }
+      if (route.delay_risk_level === "high") {
+        tags.push(`<span class="tag-pill tag-risk-high">High delay risk</span>`);
+      } else if (route.delay_risk_level === "moderate") {
+        tags.push(`<span class="tag-pill tag-risk-mod">Buffer advised</span>`);
+      }
 
       const avail = t1.availability;
       const availHtml = `<span class="avail-pill ${availabilityClass(avail.status_type)}">${esc(avail.raw_label)}</span>`;
@@ -691,6 +828,23 @@ function renderResults() {
       const localCost = route.first_mile_leg.cost_inr + route.last_mile_leg.cost_inr;
       const transitCost = t1.cost_inr + (isTransfer ? t2.cost_inr : 0);
 
+      const advList = Array.isArray(route.delay_warnings) ? route.delay_warnings : [];
+      const recBuf = route.recommended_buffer_minutes || route.buffer_minutes;
+      const advisoryHtml = advList.length
+        ? `<div class="advisory-box is-${esc(route.delay_risk_level || "low")}">
+             <div class="advisory-title">Platform buffer &amp; delay notes (recommended ${recBuf}m at ${esc(route.origin_hub.code)})</div>
+             <ul>${advList.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>
+           </div>`
+        : "";
+
+      const flightSearchUrl = `https://www.google.com/travel/flights?q=${encodeURIComponent(
+        `Flights to ${route.dest_hub.code} from ${route.origin_hub.code} on ${state.date}`
+      )}`;
+      const extLinksHtml = isFlight
+        ? `<a class="ext-link" href="${flightSearchUrl}" target="_blank" rel="noopener noreferrer">Check flight fares ↗</a>`
+        : `<a class="ext-link" href="https://www.irctc.co.in/nget/train-search" target="_blank" rel="noopener noreferrer">Book on IRCTC ↗</a>
+           <a class="ext-link" href="https://enquiry.indianrail.gov.in/mntes/" target="_blank" rel="noopener noreferrer">Live status (NTES) ↗</a>`;
+
       const breakdownHtml = expanded
         ? `
           <div class="breakdown-drawer">
@@ -698,7 +852,7 @@ function renderResults() {
               <div class="step-icon si-local">↗</div>
               <div>
                 <div class="step-title">First Mile → ${esc(route.origin_hub.name)} (${esc(route.origin_hub.code)})</div>
-                <div class="step-desc">${esc(route.first_mile_leg.label)} · ${route.first_mile_leg.road_distance_km} km · ${formatDuration(route.first_mile_leg.duration_minutes)} + ${route.buffer_minutes}m station buffer</div>
+                <div class="step-desc">${esc(route.first_mile_leg.label)} · ${route.first_mile_leg.road_distance_km} km · ${formatDuration(route.first_mile_leg.duration_minutes)} + ${route.buffer_minutes}m station buffer${route.leave_home_time ? ` · leave ~${esc(route.leave_home_time)}, reach hub by ${esc(route.reach_hub_by_time)}` : ""}</div>
               </div>
               <div class="step-cost">${formatINR(route.first_mile_leg.cost_inr)}</div>
             </div>
@@ -735,12 +889,16 @@ function renderResults() {
               <div class="step-icon si-local">↘</div>
               <div>
                 <div class="step-title">Last Mile from ${esc(route.dest_hub.name)} (${esc(route.dest_hub.code)})</div>
-                <div class="step-desc">${esc(route.last_mile_leg.label)} · ${route.last_mile_leg.road_distance_km} km · ${formatDuration(route.last_mile_leg.duration_minutes)}</div>
+                <div class="step-desc">${esc(route.last_mile_leg.label)} · ${route.last_mile_leg.road_distance_km} km · ${formatDuration(route.last_mile_leg.duration_minutes)}${route.final_arrival_time ? ` · reach dest ~${esc(route.final_arrival_time)}` : ""}</div>
               </div>
               <div class="step-cost">${formatINR(route.last_mile_leg.cost_inr)}</div>
             </div>
-            <div class="breakdown-actions">
-              <button type="button" class="btn-secondary" data-copy-idx="${originalIdx}">Copy itinerary</button>
+            ${advisoryHtml}
+            <div class="breakdown-foot-row">
+              <div class="ext-links">${extLinksHtml}</div>
+              <div class="breakdown-actions">
+                <button type="button" class="btn-secondary" data-copy-idx="${originalIdx}">Copy itinerary</button>
+              </div>
             </div>
           </div>`
         : "";
@@ -785,7 +943,7 @@ function renderResults() {
             <div class="cost-mini">
               <span>Ticket: <strong>${formatINR(transitCost)}</strong></span>
               <span>Local: <strong>${formatINR(localCost)}</strong></span>
-              <span>Transit: <strong>${formatDuration(totalTransitMin)}</strong></span>
+              ${route.reach_hub_by_time ? `<span class="timing-hint">Reach hub: <strong>${esc(route.reach_hub_by_time)}</strong></span>` : `<span>Transit: <strong>${formatDuration(totalTransitMin)}</strong></span>`}
             </div>
             <button type="button" class="expand-hint" data-toggle-idx="${originalIdx}">
               ${expanded ? "Hide breakdown ▲" : "Step-by-step ▼"}
@@ -798,7 +956,7 @@ function renderResults() {
 
   document.querySelectorAll(".route-card").forEach((card) => {
     card.addEventListener("click", (e) => {
-      if (e.target.closest("[data-copy-idx]")) return;
+      if (e.target.closest("[data-copy-idx]") || e.target.closest("a.ext-link")) return;
       const idx = Number(card.dataset.routeIdx);
       state.selectedRouteIdx = idx;
       map.setSelectedRoute(idx);
@@ -965,6 +1123,12 @@ async function runSearch() {
     max_budget_inr: state.maxBudget !== "" ? Number(state.maxBudget) : null,
     preferred_classes: state.classes.size ? [...state.classes] : null,
     strict_classes: state.strictClasses,
+    depart_after: state.departAfter || null,
+    depart_before: state.departBefore || null,
+    arrive_after: state.arriveAfter || null,
+    arrive_before: state.arriveBefore || null,
+    prefer_overnight: state.preferOvernight,
+    time_filter_strict: state.timeFilterStrict,
     use_mock: state.useMock,
   };
 
@@ -1280,6 +1444,50 @@ function bindEvents() {
     updateActiveFilterCount();
   });
 
+  const syncTimeInputs = () => {
+    $("departAfter").value = state.departAfter;
+    $("departBefore").value = state.departBefore;
+    $("arriveAfter").value = state.arriveAfter;
+    $("arriveBefore").value = state.arriveBefore;
+    $("preferOvernight").checked = state.preferOvernight;
+    $("timeFilterStrict").checked = state.timeFilterStrict;
+  };
+  document.querySelectorAll("#timePresets [data-tw]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = TIME_PRESETS[btn.dataset.tw] || TIME_PRESETS.any;
+      state.departAfter = p.da;
+      state.departBefore = p.db;
+      state.arriveAfter = p.aa;
+      state.arriveBefore = p.ab;
+      state.preferOvernight = p.ov;
+      syncTimeInputs();
+      document.querySelectorAll("#timePresets [data-tw]").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      updateActiveFilterCount();
+    });
+  });
+  [
+    ["departAfter", "departAfter"],
+    ["departBefore", "departBefore"],
+    ["arriveAfter", "arriveAfter"],
+    ["arriveBefore", "arriveBefore"],
+  ].forEach(([id, key]) => {
+    $(id).addEventListener("input", (e) => {
+      state[key] = e.target.value;
+      document.querySelectorAll("#timePresets [data-tw]").forEach((b) => b.classList.remove("active"));
+      updateActiveFilterCount();
+    });
+  });
+  $("preferOvernight").addEventListener("change", (e) => {
+    state.preferOvernight = e.target.checked;
+    updateActiveFilterCount();
+  });
+  $("timeFilterStrict").addEventListener("change", (e) => {
+    state.timeFilterStrict = e.target.checked;
+    updateActiveFilterCount();
+  });
+
   $("searchForm").addEventListener("submit", (e) => {
     e.preventDefault();
     runSearch();
@@ -1428,6 +1636,12 @@ async function init() {
   $("originRadiusVal").textContent = `${state.originRadiusKm} km`;
   $("destRadiusVal").textContent = `${state.destRadiusKm} km`;
   $("budgetInput").value = state.maxBudget;
+  $("departAfter").value = state.departAfter;
+  $("departBefore").value = state.departBefore;
+  $("arriveAfter").value = state.arriveAfter;
+  $("arriveBefore").value = state.arriveBefore;
+  $("preferOvernight").checked = state.preferOvernight;
+  $("timeFilterStrict").checked = state.timeFilterStrict;
 
   document.querySelectorAll(".seg-btn").forEach((b) => {
     const active = b.dataset.mode === state.mode;

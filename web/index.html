@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
   <script>
     (function () {
       try {
@@ -204,6 +204,48 @@
               </label>
             </div>
           </div>
+
+          <!-- Time Window Optimization -->
+          <div class="time-window-bar">
+            <div class="tw-head">
+              <span class="tw-title">Time window optimization</span>
+              <div class="tw-presets" id="timePresets">
+                <button type="button" class="link-mini active" data-tw="any">Anytime</button>
+                <button type="button" class="link-mini" data-tw="morning">Morning (05–12)</button>
+                <button type="button" class="link-mini" data-tw="afternoon">Afternoon (12–17)</button>
+                <button type="button" class="link-mini" data-tw="evening">Evening (17–21)</button>
+                <button type="button" class="link-mini" data-tw="overnight">Overnight (20–06)</button>
+              </div>
+            </div>
+            <div class="tw-grid">
+              <label class="tw-field">
+                <span>Depart after</span>
+                <input type="time" id="departAfter" />
+              </label>
+              <label class="tw-field">
+                <span>Depart before</span>
+                <input type="time" id="departBefore" />
+              </label>
+              <label class="tw-field">
+                <span>Arrive after</span>
+                <input type="time" id="arriveAfter" />
+              </label>
+              <label class="tw-field">
+                <span>Arrive before</span>
+                <input type="time" id="arriveBefore" />
+              </label>
+              <div class="tw-checks">
+                <label class="inline-check">
+                  <input type="checkbox" id="preferOvernight" />
+                  <span>Overnight sleeper bonus</span>
+                </label>
+                <label class="inline-check">
+                  <input type="checkbox" id="timeFilterStrict" />
+                  <span>Hide off-window routes</span>
+                </label>
+              </div>
+            </div>
+          </div>
         </div>
       </form>
     </section>
@@ -272,6 +314,8 @@
 
         <!-- Status / Retry / Warnings -->
         <div id="statusBannerHost"></div>
+        <!-- Compact Tatkal & ARP Reminder Bar -->
+        <div id="bookingReminderHost"></div>
 
         <!-- Routes View -->
         <div class="vpanel" id="panelRoutes">
@@ -282,6 +326,7 @@
               <button type="button" class="fpill" data-rf="direct">Direct</button>
               <button type="button" class="fpill" data-rf="transfer">2-Leg</button>
               <button type="button" class="fpill" data-rf="confirmed">Confirmed</button>
+              <button type="button" class="fpill" data-rf="window">In Window</button>
               <button type="button" class="fpill" data-rf="rail">Rail</button>
               <button type="button" class="fpill" data-rf="flight">Flights</button>
             </div>
@@ -290,6 +335,7 @@
               <option value="cost">Lowest Total Cost</option>
               <option value="time">Fastest Door-to-Door</option>
               <option value="dep">Earliest Departure</option>
+              <option value="arr">Earliest Arrival</option>
             </select>
           </div>
 
@@ -395,6 +441,6 @@
 
   <div class="toast-host" id="toastHost" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=4"></script>
+  <script type="module" src="/static/app.js?v=5"></script>
 </body>
 </html>
