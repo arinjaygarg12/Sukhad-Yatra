@@ -1,8 +1,8 @@
-const CACHE_NAME = "sukhad-yatra-v5";
+const CACHE_NAME = "sukhad-yatra-v6";
 const SHELL_ASSETS = [
   "/",
   "/static/styles.css?v=5",
-  "/static/app.js?v=5",
+  "/static/app.js?v=6",
   "/static/map.js?v=5",
   "/static/india_geo.js?v=5",
   "/static/api.js?v=5",

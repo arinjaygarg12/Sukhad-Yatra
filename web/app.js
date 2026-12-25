@@ -1564,6 +1564,7 @@ function bindEvents() {
     try {
       localStorage.setItem(STORAGE_KEYS.token, e.target.value.trim());
     } catch {}
+    schedulePreview();
   });
 
   $("btnClearLocalData").addEventListener("click", () => {
@@ -1671,8 +1672,20 @@ async function init() {
     $("coverageMeta").textContent = `${cap.curated_cities} cities · ${Number(cap.railway_stations || 0).toLocaleString("en-IN")} rail stations${cap.remote_geocoding ? " · live map search" : ""}`;
     $("corridorText").textContent = `${Number(cap.railway_stations || 0).toLocaleString("en-IN")} stations indexed across India`;
 
-    // Auto-enable demo mode when no live API keys are configured on this server
-    if (savedMock === null && !cap.live_rail_ready && !cap.live_flight_ready) {
+    // Prompt clearly if server requires APP_CLIENT_TOKEN and browser hasn't saved one yet
+    let storedToken = "";
+    try {
+      storedToken = (localStorage.getItem(STORAGE_KEYS.token) || "").trim();
+    } catch {}
+    if (cap.auth_required && !storedToken) {
+      renderBanners([
+        {
+          kind: "info",
+          text: "This deployment requires an App Token — click Settings (⚙) and enter your APP_CLIENT_TOKEN to enable live search.",
+        },
+      ]);
+    } else if (savedMock === null && !cap.live_rail_ready && !cap.live_flight_ready) {
+      // Auto-enable demo mode when no live API keys are configured on this server
       state.useMock = true;
       syncDemoUI();
       renderBanners([
