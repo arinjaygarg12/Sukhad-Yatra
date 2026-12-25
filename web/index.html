@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Sukhad Yatra — Pan-India multi-modal journey optimizer comparing nearby stations, airports, and 2-leg connecting train routes." />
+  <meta name="theme-color" content="#0F766E" />
+  <title>Sukhad Yatra — Pan-India Journey Optimizer</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("sy_theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.setAttribute("data-theme", saved || (prefersDark ? "dark" : "light"));
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand" role="button" tabindex="0" id="brandHome" title="Reset view">
+        <img src="/icon.svg" alt="" class="brand-icon" width="36" height="36" />
+        <div class="brand-copy">
+          <div class="brand-name-row">
+            <span class="brand-name">Sukhad Yatra</span>
+            <span class="version-pill">Atlas</span>
+          </div>
+          <p class="brand-sub" id="coverageMeta">Loading pan-India transit directory…</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="pill-toggle" id="demoModeBadge" title="Toggle Demo / Live API mode">
+          <span class="dot"></span>
+          <span id="demoModeLabel">Live</span>
+        </button>
+
+        <button type="button" class="icon-btn" id="btnSaved" title="Saved &amp; recent journeys" aria-label="Saved and recent journeys">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+          <span class="badge-dot hidden" id="savedCountDot"></span>
+        </button>
+
+        <button type="button" class="icon-btn" id="btnShare" title="Copy shareable search link" aria-label="Copy shareable search link">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+        </button>
+
+        <button type="button" class="icon-btn" id="btnSettings" title="Settings &amp; API token" aria-label="Settings">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+
+        <button type="button" class="icon-btn" id="btnTheme" title="Toggle light / dark theme" aria-label="Toggle theme">
+          <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+          <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Command Search Dock -->
+    <section class="search-dock" aria-label="Journey search">
+      <form id="searchForm" autocomplete="off">
+        <div class="search-main-row">
+          <!-- Origin -->
+          <div class="field-group combo-group" id="originCombo">
+            <label for="originInput" class="field-label">
+              <span class="dot-origin"></span> From
+            </label>
+            <div class="input-wrap">
+              <input id="originInput" type="text" placeholder="Any city, town, or station…" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="originMenu" required />
+              <span class="input-code-badge hidden" id="originCodeBadge"></span>
+            </div>
+            <div class="combo-menu hidden" id="originMenu" role="listbox"></div>
+          </div>
+
+          <!-- Swap -->
+          <button type="button" class="swap-btn" id="btnSwap" title="Swap origin and destination (S)" aria-label="Swap origin and destination">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+          </button>
+
+          <!-- Destination -->
+          <div class="field-group combo-group" id="destCombo">
+            <label for="destInput" class="field-label">
+              <span class="dot-dest"></span> To
+            </label>
+            <div class="input-wrap">
+              <input id="destInput" type="text" placeholder="Any city, town, or station…" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="destMenu" required />
+              <span class="input-code-badge hidden" id="destCodeBadge"></span>
+            </div>
+            <div class="combo-menu hidden" id="destMenu" role="listbox"></div>
+          </div>
+
+          <!-- Date -->
+          <div class="field-group date-group">
+            <label for="dateInput" class="field-label">
+              Date <span class="window-chip" id="dateWindowChip">+10d · Trains open</span>
+            </label>
+            <input id="dateInput" type="date" required />
+          </div>
+
+          <!-- Mode Switcher -->
+          <div class="field-group mode-group">
+            <span class="field-label">Mode</span>
+            <div class="segmented" role="radiogroup" aria-label="Transport mode">
+              <button type="button" class="seg-btn active" data-mode="rail" aria-pressed="true">Trains</button>
+              <button type="button" class="seg-btn" data-mode="flight" aria-pressed="false">Flights</button>
+              <button type="button" class="seg-btn" data-mode="all" aria-pressed="false">All</button>
+            </div>
+          </div>
+
+          <!-- CTA -->
+          <div class="cta-group">
+            <button type="submit" class="btn-primary" id="btnSearch">
+              <span class="btn-spinner hidden" id="searchSpinner"></span>
+              <span id="searchBtnText">Find Trains</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Secondary bar: Quick date chips + Priority + Filters toggle -->
+        <div class="search-sub-row">
+          <div class="quick-dates" aria-label="Quick date shortcuts">
+            <button type="button" class="chip-btn" data-days="1">Tomorrow</button>
+            <button type="button" class="chip-btn" data-days="3">+3d</button>
+            <button type="button" class="chip-btn active" data-days="10">+10d</button>
+            <button type="button" class="chip-btn" data-days="30">+30d</button>
+            <button type="button" class="chip-btn" data-days="60">+60d</button>
+            <button type="button" class="chip-btn" data-days="90" title="Flights only (beyond 60d rail ARP)">+90d Air</button>
+          </div>
+
+          <div class="sub-right">
+            <div class="pref-pills" role="radiogroup" aria-label="Route priority">
+              <button type="button" class="pref-btn active" data-pref="balanced">Balanced</button>
+              <button type="button" class="pref-btn" data-pref="cheapest">Cheapest</button>
+              <button type="button" class="pref-btn" data-pref="fastest">Fastest</button>
+              <button type="button" class="pref-btn" data-pref="reliable">Reliable</button>
+            </div>
+            <button type="button" class="filters-toggle" id="btnFilters" aria-expanded="false" aria-controls="advancedPanel">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+              Filters <span class="filter-count hidden" id="filterCount">0</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Expandable Advanced Controls -->
+        <div class="advanced-panel hidden" id="advancedPanel">
+          <div class="adv-grid">
+            <div class="adv-card">
+              <div class="adv-head">
+                <label for="originRadius">Origin hub radius</label>
+                <span class="mono strong" id="originRadiusVal">80 km</span>
+              </div>
+              <input id="originRadius" type="range" min="10" max="250" step="5" value="80" />
+              <div class="adv-foot">Includes nearby stations &amp; airports around departure city</div>
+            </div>
+
+            <div class="adv-card">
+              <div class="adv-head">
+                <label for="destRadius">Destination hub radius</label>
+                <span class="mono strong" id="destRadiusVal">80 km</span>
+              </div>
+              <input id="destRadius" type="range" min="10" max="250" step="5" value="80" />
+              <div class="adv-foot">Live-updates rings on map · local transfer ₹<span id="transferRateLabel">4</span>/km</div>
+            </div>
+
+            <div class="adv-card">
+              <div class="adv-head">
+                <label for="budgetInput">Max total budget (₹)</label>
+                <button type="button" class="link-mini" id="btnClearBudget">Clear</button>
+              </div>
+              <input id="budgetInput" type="number" min="0" step="100" placeholder="No limit" class="num-input" />
+              <div class="adv-foot">Includes 1st-mile + main ticket + last-mile</div>
+            </div>
+
+            <div class="adv-card adv-card-wide">
+              <div class="adv-head">
+                <span>Preferred train classes</span>
+                <div class="class-presets">
+                  <button type="button" class="link-mini" data-preset="budget">SL+3A</button>
+                  <button type="button" class="link-mini" data-preset="ac">AC Only</button>
+                  <button type="button" class="link-mini" data-preset="chair">Chair Car</button>
+                  <button type="button" class="link-mini" data-preset="all">All</button>
+                </div>
+              </div>
+              <div class="class-chips" id="classChips">
+                <button type="button" class="cls-chip active" data-cls="SL">SL</button>
+                <button type="button" class="cls-chip" data-cls="2S">2S</button>
+                <button type="button" class="cls-chip" data-cls="3E">3E</button>
+                <button type="button" class="cls-chip active" data-cls="3A">3A</button>
+                <button type="button" class="cls-chip" data-cls="2A">2A</button>
+                <button type="button" class="cls-chip" data-cls="1A">1A</button>
+                <button type="button" class="cls-chip" data-cls="CC">CC</button>
+                <button type="button" class="cls-chip" data-cls="EC">EC</button>
+              </div>
+              <label class="inline-check">
+                <input type="checkbox" id="strictClasses" />
+                <span>Strict class match only</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </form>
+    </section>
+
+    <!-- Mobile Pane Switcher -->
+    <div class="mobile-pane-switch" role="tablist" aria-label="Workspace view">
+      <button type="button" class="mobile-tab active" data-pane="results" role="tab" aria-selected="true">Routes</button>
+      <button type="button" class="mobile-tab" data-pane="map" role="tab" aria-selected="false">Map</button>
+      <button type="button" class="mobile-tab" data-pane="hubs" role="tab" aria-selected="false">Hubs</button>
+    </div>
+
+    <!-- Main Split Workspace -->
+    <main class="workspace" data-active-pane="results">
+      <!-- Left: Interactive India Map -->
+      <section class="pane map-pane" aria-label="Interactive India transit map">
+        <div class="map-frame" id="mapFrame">
+          <canvas id="indiaMap" aria-label="Map of India showing origin, destination, radius rings, hubs, and routes"></canvas>
+
+          <div class="map-hud-top">
+            <div class="corridor-pill" id="corridorPill">
+              <span id="corridorText">Pan-India Atlas · 8,100+ stations</span>
+            </div>
+            <div class="map-controls">
+              <button type="button" class="map-ctrl-btn" id="mapZoomIn" title="Zoom in" aria-label="Zoom in">+</button>
+              <button type="button" class="map-ctrl-btn" id="mapZoomOut" title="Zoom out" aria-label="Zoom out">−</button>
+              <button type="button" class="map-ctrl-btn" id="mapFitRoute" title="Fit corridor" aria-label="Fit corridor">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+              </button>
+              <button type="button" class="map-ctrl-btn" id="mapReset" title="Reset India view" aria-label="Reset map view">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="map-tooltip hidden" id="mapTooltip"></div>
+
+          <div class="map-legend">
+            <span><i class="lg-dot lg-origin"></i>Origin</span>
+            <span><i class="lg-dot lg-dest"></i>Dest</span>
+            <span><i class="lg-dot lg-rail"></i>Rail</span>
+            <span><i class="lg-dot lg-flight"></i>Air</span>
+            <span><i class="lg-dot lg-transfer"></i>Transfer</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Results / Hubs / Compare -->
+      <section class="pane results-pane" aria-label="Route results and hubs">
+        <div class="results-tabs-bar">
+          <div class="view-tabs" role="tablist">
+            <button type="button" class="vtab active" data-vtab="routes" role="tab" aria-selected="true">
+              Routes <span class="tab-count" id="routesTabCount">0</span>
+            </button>
+            <button type="button" class="vtab" data-vtab="hubs" role="tab" aria-selected="false">
+              Hubs <span class="tab-count" id="hubsTabCount">0</span>
+            </button>
+            <button type="button" class="vtab" data-vtab="compare" role="tab" aria-selected="false">
+              Compare
+            </button>
+          </div>
+          <div class="results-meta-right">
+            <span class="cache-pill hidden" id="cacheBadge" title="Served from fast response cache">Cached</span>
+            <button type="button" class="link-mini hidden" id="btnSaveSearch">☆ Save route</button>
+          </div>
+        </div>
+
+        <!-- Status / Retry / Warnings -->
+        <div id="statusBannerHost"></div>
+
+        <!-- Routes View -->
+        <div class="vpanel" id="panelRoutes">
+          <div id="kpiStrip" class="kpi-strip hidden"></div>
+          <div id="resultsToolbar" class="results-toolbar hidden">
+            <div class="filter-pills" id="resultFilterPills">
+              <button type="button" class="fpill active" data-rf="all">All</button>
+              <button type="button" class="fpill" data-rf="direct">Direct</button>
+              <button type="button" class="fpill" data-rf="transfer">2-Leg</button>
+              <button type="button" class="fpill" data-rf="confirmed">Confirmed</button>
+              <button type="button" class="fpill" data-rf="rail">Rail</button>
+              <button type="button" class="fpill" data-rf="flight">Flights</button>
+            </div>
+            <select id="sortSelect" aria-label="Sort routes">
+              <option value="score">Recommended</option>
+              <option value="cost">Lowest Total Cost</option>
+              <option value="time">Fastest Door-to-Door</option>
+              <option value="dep">Earliest Departure</option>
+            </select>
+          </div>
+
+          <div id="routesList" class="routes-list"></div>
+        </div>
+
+        <!-- Hubs Inspector View -->
+        <div class="vpanel hidden" id="panelHubs">
+          <div id="hubsContent" class="hubs-content"></div>
+        </div>
+
+        <!-- Comparison View -->
+        <div class="vpanel hidden" id="panelCompare">
+          <div id="compareContent" class="compare-content"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="app-footer">
+      <p>
+        Not affiliated with IRCTC, Indian Railways, DGCA, or any airline. Always verify schedules, availability, and fares on official portals before booking.
+      </p>
+      <div class="footer-links">
+        <button type="button" class="link-mini" id="btnShortcuts">Shortcuts (?)</button>
+        <span>·</span>
+        <span>Press <kbd>Ctrl</kbd>+<kbd>↵</kbd> to search</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="settingsTitle">Settings &amp; Preferences</h2>
+        <button type="button" class="icon-btn" data-close-modal="settingsModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-row">
+          <div>
+            <strong>Demo / Offline Mock Mode</strong>
+            <p class="muted-sm">Explore realistic pan-India schedules &amp; fares immediately without live API keys.</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="settingMockMode" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <strong>Live City Geocoding (OpenStreetMap)</strong>
+            <p class="muted-sm">Fetch towns, hill stations, and districts outside the 8,100+ railway stations index.</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="settingRemoteGeo" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-block">
+          <label for="settingApiToken"><strong>Backend App Token (optional)</strong></label>
+          <p class="muted-sm">Required only if the server has <code>APP_CLIENT_TOKEN</code> configured.</p>
+          <input type="password" id="settingApiToken" class="text-input" placeholder="Leave blank for open server" />
+        </div>
+
+        <div class="setting-block">
+          <button type="button" class="btn-secondary" id="btnClearLocalData">Clear saved searches &amp; history</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Saved / History Modal -->
+  <div class="modal-backdrop hidden" id="savedModal" role="dialog" aria-modal="true" aria-labelledby="savedTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="savedTitle">Saved &amp; Recent Journeys</h2>
+        <button type="button" class="icon-btn" data-close-modal="savedModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="savedModalBody"></div>
+    </div>
+  </div>
+
+  <!-- Shortcuts Modal -->
+  <div class="modal-backdrop hidden" id="shortcutsModal" role="dialog" aria-modal="true" aria-labelledby="shortcutsTitle">
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h2 id="shortcutsTitle">Keyboard Shortcuts</h2>
+        <button type="button" class="icon-btn" data-close-modal="shortcutsModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body shortcuts-list">
+        <div><span>Focus origin city</span><span><kbd>/</kbd></span></div>
+        <div><span>Swap origin &amp; destination</span><span><kbd>S</kbd></span></div>
+        <div><span>Run journey search</span><span><kbd>Ctrl</kbd>+<kbd>↵</kbd></span></div>
+        <div><span>Toggle theme</span><span><kbd>T</kbd></span></div>
+        <div><span>Fit corridor on map</span><span><kbd>F</kbd></span></div>
+        <div><span>Close dialogs</span><span><kbd>Esc</kbd></span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-host" id="toastHost" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js?v=4"></script>
+</body>
+</html>

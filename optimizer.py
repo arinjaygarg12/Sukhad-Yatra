@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta
 from typing import Literal
 
@@ -368,7 +369,7 @@ def _fetch_transit_legs(
     dest_hub: Hub,
     travel_date: date,
     train_provider: TrainProvider,
-    flight_provider: FlightProvider,
+    flight_provider: FlightProvider | None = None,
     preferred_classes: tuple[str, ...] | None = None,
     max_transit_fare_inr: float | None = None,
     max_classes_per_train: int | None = None,
@@ -387,6 +388,8 @@ def _fetch_transit_legs(
         if "strict_classes" in params:
             kwargs["strict_classes"] = strict_classes
         return train_provider.search_trains(origin_hub, dest_hub, travel_date, **kwargs)  # type: ignore[arg-type]
+    if flight_provider is None:
+        return []
     return flight_provider.search_flights(origin_hub, dest_hub, travel_date)
 
 
@@ -853,7 +856,7 @@ def _search_two_part_rail_routes(
                 mid_hub,
                 query_date,
                 trains,
-                flights=None,  # type: ignore[arg-type]
+                flight_provider=None,
                 preferred_classes=effective_classes,
                 max_transit_fare_inr=max_budget_inr,
                 max_classes_per_train=max_classes_per_train,
@@ -881,7 +884,7 @@ def _search_two_part_rail_routes(
                         d_hub,
                         leg2_date,
                         trains,
-                        flights=None,  # type: ignore[arg-type]
+                        flight_provider=None,
                         preferred_classes=effective_classes,
                         max_transit_fare_inr=max_budget_inr,
                         max_classes_per_train=max_classes_per_train,
@@ -946,6 +949,15 @@ def optimize_routes(
     hubs_dir = hub_provider or get_hub_provider()
     origin_loc = hubs_dir.resolve_city(origin_city)
     dest_loc = hubs_dir.resolve_city(destination_city)
+    if (
+        origin_loc.name.strip().lower() == dest_loc.name.strip().lower()
+        and haversine_km(
+            (origin_loc.latitude, origin_loc.longitude),
+            (dest_loc.latitude, dest_loc.longitude),
+        )
+        < 1.0
+    ):
+        raise ValueError("Origin and destination cities must be different.")
     all_hubs = hubs_dir.load_hubs()
 
     origin_coords = (origin_loc.latitude, origin_loc.longitude)
@@ -971,6 +983,43 @@ def optimize_routes(
         max_radius_km=dest_radius_km,
         side="destination",
     )
+
+    # Dynamic railways.db station enrichment for non-CSV towns/cities lacking a curated hub nearby
+    if hasattr(hubs_dir, "nearby_db_rail_hubs"):
+        existing_codes = {h.code for h in all_hubs}
+        has_near_origin_rail = any(
+            h.mode == "rail" and (h.distance_from_origin_km or 999.0) <= 20.0
+            for h in included_origins
+        )
+        has_near_dest_rail = any(
+            h.mode == "rail" and (h.distance_from_destination_km or 999.0) <= 20.0
+            for h in included_dests
+        )
+        added_db_hubs: list[Hub] = []
+        if not has_near_origin_rail:
+            extra_o = hubs_dir.nearby_db_rail_hubs(  # type: ignore[attr-defined]
+                origin_coords, origin_radius_km, existing_codes=existing_codes, min_trains=4, limit=4
+            )
+            for h in extra_o:
+                dist = round(haversine_km(origin_coords, (h.latitude, h.longitude)), 1)
+                included_origins.append(h.model_copy(update={"distance_from_origin_km": dist}))
+                added_db_hubs.append(h)
+                existing_codes.add(h.code)
+            if extra_o:
+                included_origins.sort(key=lambda h: h.distance_from_origin_km or 0.0)
+        if not has_near_dest_rail:
+            extra_d = hubs_dir.nearby_db_rail_hubs(  # type: ignore[attr-defined]
+                dest_coords, dest_radius_km, existing_codes=existing_codes, min_trains=4, limit=4
+            )
+            for h in extra_d:
+                dist = round(haversine_km(dest_coords, (h.latitude, h.longitude)), 1)
+                included_dests.append(h.model_copy(update={"distance_from_destination_km": dist}))
+                added_db_hubs.append(h)
+                existing_codes.add(h.code)
+            if extra_d:
+                included_dests.sort(key=lambda h: h.distance_from_destination_km or 0.0)
+        if added_db_hubs:
+            all_hubs = [*all_hubs, *added_db_hubs]
 
     first_mile_tool = taxi_provider or get_taxi_provider()
     trains = train_provider or get_train_provider()
@@ -1045,9 +1094,44 @@ def optimize_routes(
     rail_pairs = [(o, d) for o, d in hub_pairs if o.mode == "rail"]
     flight_pairs = [(o, d) for o, d in hub_pairs if o.mode == "flight"]
 
+    # Run flight queries concurrently alongside prioritized rail batch discovery/checks
+    flight_future: Future[list[tuple[Hub, Hub, list[TransitLeg]]]] | None = None
+    flight_pool: ThreadPoolExecutor | None = None
+    flight_warnings: list[str] = []
+    use_prioritized_rail = bool(
+        rail_pairs and hasattr(trains, "discover_trains") and hasattr(trains, "fetch_prioritized_batch")
+    )
+
+    if use_prioritized_rail and flight_pairs:
+        flight_tasks: list[tuple[Hub, Hub, float | None]] = []
+        for o_hub, d_hub in flight_pairs:
+            fm, lm = _get_transfers(o_hub, d_hub)
+            rem_b: float | None = None
+            if max_budget_inr is not None:
+                rem_b = round(max_budget_inr - (fm.cost_inr + lm.cost_inr), 2)
+                if rem_b <= 0:
+                    continue
+                if rem_b < 1500.0:
+                    flight_warnings.append(
+                        f"Skipped flight search {o_hub.code}->{d_hub.code} to save credits "
+                        f"(remaining budget ₹{rem_b:,.0f} < ₹1,500)."
+                    )
+                    continue
+            flight_tasks.append((o_hub, d_hub, rem_b))
+
+        if flight_tasks:
+            def _fetch_all_flights() -> list[tuple[Hub, Hub, list[TransitLeg]]]:
+                out_f: list[tuple[Hub, Hub, list[TransitLeg]]] = []
+                for fo, fd, _rem in flight_tasks:
+                    out_f.append((fo, fd, flights.search_flights(fo, fd, query_date)))
+                return out_f
+
+            flight_pool = ThreadPoolExecutor(max_workers=1)
+            flight_future = flight_pool.submit(_fetch_all_flights)
+
     # When provider supports local discovery + prioritized batching, rank trains globally
-    # by nearby station proximity, cap to max_trains_total (20), and enforce 10 req/min.
-    if rail_pairs and hasattr(trains, "discover_trains") and hasattr(trains, "fetch_prioritized_batch"):
+    # by nearby station proximity, cap to max_trains_total (20), and enforce rate limit.
+    if use_prioritized_rail:
         scored_rail_tasks: list[tuple[float, Hub, Hub, dict[str, object], float | None]] = []
         discovery_deferred = 0
         discovery_retry = 0
@@ -1069,6 +1153,8 @@ def optimize_routes(
             except RuntimeError as exc:
                 msg = str(exc).lower()
                 if "authentication failed" in msg or "402" in msg:
+                    if flight_pool is not None:
+                        flight_pool.shutdown(wait=False, cancel_futures=True)
                     raise
                 if "429" in msg or "rate limit" in msg:
                     discovery_deferred = len(rail_pairs) - pair_idx
@@ -1120,9 +1206,34 @@ def optimize_routes(
 
         if deferred_rail_checks > 0:
             warnings.append(
-                f"Checked nearest live availability within the 10 req/min free-tier limit; "
+                f"Checked nearest live availability within the rate limit; "
+                f"{deferred_rail_checks} check(s) deferred — retry after {retry_after_seconds}s."
             )
-        remaining_pairs = flight_pairs
+
+        warnings.extend(flight_warnings)
+        if flight_future is not None:
+            try:
+                for fo, fd, legs_f in flight_future.result():
+                    fm, lm = _get_transfers(fo, fd)
+                    for leg in legs_f:
+                        if (
+                            _append_route_option(
+                                candidates, fo, fd, fm, lm, leg, max_budget_inr, wl_fallback_rail
+                            )
+                            == "filtered_unviable"
+                        ):
+                            filtered_unviable += 1
+            except RuntimeError as exc:
+                msg = str(exc).lower()
+                if "authentication failed" in msg or "limit" in msg:
+                    raise
+                pair_errors.append(f"flights: {exc}")
+            finally:
+                if flight_pool is not None:
+                    flight_pool.shutdown(wait=False)
+        elif flight_pool is not None:
+            flight_pool.shutdown(wait=False)
+        remaining_pairs = []
     else:
         remaining_pairs = hub_pairs
 

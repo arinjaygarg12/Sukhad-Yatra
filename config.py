@@ -15,6 +15,7 @@ load_dotenv()
 
 PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 DATA_DIR = PROJECT_ROOT / "data"
+WEB_DIR = PROJECT_ROOT / "web"
 CACHE_DIR = Path(
     os.getenv(
         "CACHE_DIR",
@@ -107,6 +108,34 @@ def haversine_km(
 # Optional FastAPI backend URL (when set, GUI/APK call this server instead of upstream keys)
 BACKEND_URL = os.getenv("BACKEND_URL", "").strip().rstrip("/")
 APP_CLIENT_TOKEN = os.getenv("APP_CLIENT_TOKEN", "").strip()
+
+# Live pan-India city geocoding (OpenStreetMap Photon + Nominatim fallback)
+ENABLE_REMOTE_GEOCODING = os.getenv("DISABLE_REMOTE_GEOCODING", "false").strip().lower() not in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+PHOTON_BASE_URL = os.getenv("PHOTON_BASE_URL", "https://photon.komoot.io").strip().rstrip("/")
+NOMINATIM_BASE_URL = os.getenv(
+    "NOMINATIM_BASE_URL", "https://nominatim.openstreetmap.org"
+).strip().rstrip("/")
+GEOCODE_CACHE_TTL_SECONDS = max(
+    3600, int(float(os.getenv("GEOCODE_CACHE_DAYS", "30")) * 86400)
+)
+
+# API response caching & CORS
+OPTIMIZE_RESPONSE_CACHE_TTL_SECONDS = max(
+    0, int(os.getenv("OPTIMIZE_RESPONSE_CACHE_TTL_SECONDS", "120"))
+)
+CORS_ORIGINS = [
+    o.strip()
+    for o in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if o.strip()
+]
 
 
 def use_mock_providers() -> bool:

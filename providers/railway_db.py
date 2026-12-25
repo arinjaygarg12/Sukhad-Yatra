@@ -1,13 +1,59 @@
-"""Local SQLite Indian Railways schedule, route, and fare estimator (data/railways.db)."""
+"""Local SQLite Indian Railways schedule, route, station directory, and fare estimator."""
 
 from __future__ import annotations
 
+import math
+import re
 import sqlite3
+import threading
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from config import RAILWAYS_DB_PATH, haversine_km
+from models import CitySearchResult, Hub
+
+_STATE_NORMALIZATION: dict[str, str] = {
+    "Orissa": "Odisha",
+    "Delhi NCT": "Delhi",
+    "Pondicherry": "Puducherry",
+    "Uttaranchal": "Uttarakhand",
+}
+_EXCLUDED_STATES = {"Bangladesh", "Pakistan", "Nepal", "Bhutan"}
+_PRESERVE_UPPER = {"JN", "BG", "MG", "NG", "CSMT", "NDLS", "LTT", "DD", "PT", "AC", "I", "II"}
+_SMALL_WORDS = {"OF", "AND", "AT", "IN"}
+_WORD_RE = re.compile(r"([A-Za-z]+)")
+
+# Module-level caches keyed by resolved DB path string for cross-request speed
+_CACHE_LOCK = threading.Lock()
+_STATION_DIR_CACHE: dict[str, list[CitySearchResult]] = {}
+_STATION_COORDS_CACHE: dict[str, dict[str, tuple[float, float] | None]] = {}
+_PAIR_COUNT_CACHE: dict[str, dict[tuple[str, str], int]] = {}
+_GLOBAL_THREAD_LOCAL = threading.local()
+
+
+def _format_station_name(raw_name: str) -> str:
+    """Turn ALL-CAPS Indian Railways station names into clean readable title case."""
+    cleaned = " ".join(str(raw_name or "").strip().split())
+    if not cleaned:
+        return ""
+    if not cleaned.isupper():
+        return cleaned
+
+    def _convert(match: re.Match[str]) -> str:
+        word = match.group(1)
+        upper = word.upper()
+        if upper == "JN":
+            return "Jn"
+        if upper in _PRESERVE_UPPER:
+            return upper
+        if upper in _SMALL_WORDS:
+            return upper.lower()
+        return word.capitalize()
+
+    result = _WORD_RE.sub(_convert, cleaned)
+    # Capitalize the very first character if it was a small word
+    return result[0].upper() + result[1:] if result else cleaned
 
 
 def _minutes_to_hhmm(minutes: int | None) -> str:
@@ -74,30 +120,172 @@ def estimate_irctc_fare(
 
 
 class LocalRailwayCatalog:
-    """Queries data/railways.db for direct trains, timings, running days, and distances."""
+    """Queries data/railways.db with thread-local pooled RO connections and RAM caches."""
 
     def __init__(self, db_path: Path = RAILWAYS_DB_PATH) -> None:
         self.db_path = Path(db_path)
+        self._db_key = str(self.db_path.resolve()) if self.db_path.exists() else str(self.db_path)
 
     def is_available(self) -> bool:
         """Return True if the local railways.db SQLite file exists."""
         return self.db_path.is_file()
 
-    def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+    def _conn(self) -> sqlite3.Connection:
+        conns: dict[str, sqlite3.Connection] | None = getattr(_GLOBAL_THREAD_LOCAL, "conns", None)
+        if conns is None:
+            conns = {}
+            _GLOBAL_THREAD_LOCAL.conns = conns
+        existing = conns.get(self._db_key)
+        if existing is not None:
+            return existing
+        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=15.0)
+        try:
+            conn.execute("PRAGMA mmap_size=67108864")
+            conn.execute("PRAGMA cache_size=-16000")
+            conn.execute("PRAGMA temp_store=MEMORY")
+        except sqlite3.Error:
+            pass
+        conns[self._db_key] = conn
+        return conn
 
     def station_coords(self, station_code: str) -> tuple[float, float] | None:
-        """Look up (lat, lon) for a station code in railways.db."""
+        """Look up (lat, lon) for a station code in railways.db (cached in memory)."""
         if not self.is_available():
             return None
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT latitude, longitude FROM stations WHERE code = ?",
-                (station_code.strip().upper(),),
-            ).fetchone()
-        if row and row[0] is not None and row[1] is not None:
-            return (float(row[0]), float(row[1]))
+        code = station_code.strip().upper()
+        with _CACHE_LOCK:
+            db_cache = _STATION_COORDS_CACHE.setdefault(self._db_key, {})
+            if code in db_cache:
+                return db_cache[code]
+        row = self._conn().execute(
+            "SELECT latitude, longitude FROM stations WHERE code = ?",
+            (code,),
+        ).fetchone()
+        coords = (
+            (float(row[0]), float(row[1]))
+            if row and row[0] is not None and row[1] is not None
+            else None
+        )
+        with _CACHE_LOCK:
+            _STATION_COORDS_CACHE.setdefault(self._db_key, {})[code] = coords
+        return coords
+
+    def load_station_directory(self, min_trains: int = 1) -> list[CitySearchResult]:
+        """Load and cache all coordinate-verified Indian passenger stations ordered by traffic."""
+        if not self.is_available():
+            return []
+        with _CACHE_LOCK:
+            cached = _STATION_DIR_CACHE.get(self._db_key)
+        if cached is None:
+            sql = """
+                SELECT
+                    s.code,
+                    s.name,
+                    s.state,
+                    s.latitude,
+                    s.longitude,
+                    COUNT(DISTINCT st.train_number) AS train_count
+                FROM stations s
+                JOIN stops st ON st.station_code = s.code
+                WHERE s.latitude BETWEEN 6.0 AND 37.6
+                  AND s.longitude BETWEEN 68.0 AND 97.6
+                GROUP BY s.code
+                ORDER BY train_count DESC, s.name ASC
+            """
+            rows = self._conn().execute(sql).fetchall()
+            directory: list[CitySearchResult] = []
+            coord_cache: dict[str, tuple[float, float] | None] = {}
+            for code, raw_name, raw_state, lat, lon, train_count in rows:
+                state = str(raw_state or "").strip()
+                if state in _EXCLUDED_STATES:
+                    continue
+                state = _STATE_NORMALIZATION.get(state, state)
+                code_s = str(code).strip().upper()
+                name_s = _format_station_name(str(raw_name or code_s))
+                if not name_s or name_s.upper() == code_s and int(train_count) < 5:
+                    continue
+                lat_f, lon_f = float(lat), float(lon)
+                coord_cache[code_s] = (lat_f, lon_f)
+                directory.append(
+                    CitySearchResult(
+                        name=name_s,
+                        state=state,
+                        latitude=round(lat_f, 5),
+                        longitude=round(lon_f, 5),
+                        source="station",
+                        code=code_s,
+                        train_count=int(train_count),
+                    )
+                )
+            with _CACHE_LOCK:
+                _STATION_DIR_CACHE[self._db_key] = directory
+                _STATION_COORDS_CACHE.setdefault(self._db_key, {}).update(coord_cache)
+            cached = directory
+
+        if min_trains <= 1:
+            return cached
+        return [s for s in cached if s.train_count >= min_trains]
+
+    def get_station_by_code(self, code: str) -> CitySearchResult | None:
+        """Return CitySearchResult metadata for an exact station code if present."""
+        needle = code.strip().upper()
+        if not needle:
+            return None
+        for st in self.load_station_directory(min_trains=1):
+            if st.code == needle:
+                return st
         return None
+
+    def find_nearby_stations(
+        self,
+        point_coords: tuple[float, float],
+        max_radius_km: float,
+        min_trains: int = 4,
+        limit: int = 8,
+    ) -> list[Hub]:
+        """Find active passenger stations from railways.db within max_radius_km using bbox prefilter."""
+        if not self.is_available() or max_radius_km <= 0:
+            return []
+        lat0, lon0 = point_coords
+        lat_delta = max_radius_km / 111.0
+        cos_lat = max(0.15, math.cos(math.radians(lat0)))
+        lon_delta = max_radius_km / (111.0 * cos_lat)
+        lat_min, lat_max = lat0 - lat_delta, lat0 + lat_delta
+        lon_min, lon_max = lon0 - lon_delta, lon0 + lon_delta
+
+        matches: list[tuple[float, int, CitySearchResult]] = []
+        for st in self.load_station_directory(min_trains=min_trains):
+            if not (lat_min <= st.latitude <= lat_max and lon_min <= st.longitude <= lon_max):
+                continue
+            dist = haversine_km(point_coords, (st.latitude, st.longitude))
+            if dist <= max_radius_km:
+                matches.append((dist, -st.train_count, st))
+
+        # Favor busy junctions nearby over tiny single-train halts
+        matches.sort(
+            key=lambda item: (
+                item[0] - min(18.0, (-item[1]) * 0.25),
+                item[0],
+            )
+        )
+        hubs: list[Hub] = []
+        for dist, neg_cnt, st in matches[:limit]:
+            cnt = -neg_cnt
+            tier = "major" if cnt >= 60 else ("junction" if cnt >= 18 else "regional")
+            clean_city = re.sub(r"\s+(Jn|Junction|Cantt|Central|Terminus|Town|City)$", "", st.name, flags=re.I).strip() or st.name
+            hubs.append(
+                Hub(
+                    code=st.code or "",
+                    name=st.name,
+                    city=clean_city,
+                    state=st.state,
+                    mode="rail",
+                    tier=tier,
+                    latitude=st.latitude,
+                    longitude=st.longitude,
+                )
+            )
+        return hubs
 
     def find_trains(
         self,
@@ -142,9 +330,7 @@ class LocalRailwayCatalog:
         if reserved_only:
             sql += " AND t.is_reserved = 1"
 
-        with self._connect() as conn:
-            rows = conn.execute(sql, (o_code, d_code)).fetchall()
-
+        rows = self._conn().execute(sql, (o_code, d_code)).fetchall()
         if not rows:
             return []
 
@@ -218,26 +404,57 @@ class LocalRailwayCatalog:
         origin_codes: list[str],
         dest_codes: list[str],
     ) -> dict[tuple[str, str], int]:
-        """Count known direct trains between origin and destination stations in railways.db."""
+        """Count known direct trains between origin and destination stations (cached per pair)."""
         o_list = sorted({c.strip().upper() for c in origin_codes if c.strip()})
         d_list = sorted({c.strip().upper() for c in dest_codes if c.strip()})
         if not self.is_available() or not o_list or not d_list:
             return {}
-        o_ph = ",".join("?" * len(o_list))
-        d_ph = ",".join("?" * len(d_list))
-        query = f"""
-            SELECT a.station_code, b.station_code, COUNT(DISTINCT a.train_number)
-            FROM stops a
-            JOIN stops b
-              ON a.train_number = b.train_number
-             AND a.sequence < b.sequence
-            WHERE a.station_code IN ({o_ph})
-              AND b.station_code IN ({d_ph})
-            GROUP BY a.station_code, b.station_code
-        """
-        with self._connect() as conn:
-            rows = conn.execute(query, (*o_list, *d_list)).fetchall()
-        return {(str(r[0]), str(r[1])): int(r[2]) for r in rows}
+
+        with _CACHE_LOCK:
+            pair_cache = _PAIR_COUNT_CACHE.setdefault(self._db_key, {})
+            missing_o: set[str] = set()
+            missing_d: set[str] = set()
+            out: dict[tuple[str, str], int] = {}
+            for oc in o_list:
+                for dc in d_list:
+                    key = (oc, dc)
+                    if key in pair_cache:
+                        val = pair_cache[key]
+                        if val > 0:
+                            out[key] = val
+                    else:
+                        missing_o.add(oc)
+                        missing_d.add(dc)
+
+        if missing_o and missing_d:
+            m_o = sorted(missing_o)
+            m_d = sorted(missing_d)
+            o_ph = ",".join("?" * len(m_o))
+            d_ph = ",".join("?" * len(m_d))
+            query = f"""
+                SELECT a.station_code, b.station_code, COUNT(DISTINCT a.train_number)
+                FROM stops a
+                JOIN stops b
+                  ON a.train_number = b.train_number
+                 AND a.sequence < b.sequence
+                WHERE a.station_code IN ({o_ph})
+                  AND b.station_code IN ({d_ph})
+                GROUP BY a.station_code, b.station_code
+            """
+            rows = self._conn().execute(query, (*m_o, *m_d)).fetchall()
+            found: dict[tuple[str, str], int] = {
+                (str(r[0]), str(r[1])): int(r[2]) for r in rows
+            }
+            with _CACHE_LOCK:
+                pair_cache = _PAIR_COUNT_CACHE.setdefault(self._db_key, {})
+                for oc in m_o:
+                    for dc in m_d:
+                        key = (oc, dc)
+                        val = found.get(key, 0)
+                        pair_cache[key] = val
+                        if val > 0:
+                            out[key] = val
+        return out
 
 
 def get_catalog_pair_counts(

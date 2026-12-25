@@ -21,6 +21,19 @@ class CityLocation(BaseModel):
     aliases: list[str] = Field(default_factory=list)
 
 
+class CitySearchResult(BaseModel):
+    """Ranked autocomplete entry across curated cities, railways.db stations, and OSM geocoding."""
+
+    name: str
+    state: str = ""
+    latitude: float
+    longitude: float
+    source: Literal["city", "station", "osm"] = "city"
+    code: str | None = None
+    train_count: int = 0
+    aliases: list[str] = Field(default_factory=list)
+
+
 class Hub(BaseModel):
     """Represents a railway junction or airport hub anywhere in India."""
 

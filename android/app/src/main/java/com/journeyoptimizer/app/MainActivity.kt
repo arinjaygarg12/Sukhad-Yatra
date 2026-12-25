@@ -31,19 +31,30 @@ import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 
 private val AppDarkColors = darkColorScheme(
-    primary = Color(0xFF60A5FA),
-    onPrimary = Color(0xFF0F172A),
-    background = Color(0xFF0F172A),
-    surface = Color(0xFF1E293B),
-    surfaceVariant = Color(0xFF334155),
-    onBackground = Color(0xFFF1F5F9),
-    onSurface = Color(0xFFF1F5F9),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    secondaryContainer = Color(0xFF1E3A8A),
-    onSecondaryContainer = Color(0xFFDBEAFE)
+    primary = Color(0xFF14B8A6),
+    onPrimary = Color(0xFF04211E),
+    background = Color(0xFF09100F),
+    surface = Color(0xFF101917),
+    surfaceVariant = Color(0xFF162320),
+    onBackground = Color(0xFFEEF6F3),
+    onSurface = Color(0xFFEEF6F3),
+    onSurfaceVariant = Color(0xFF8DA69E),
+    secondaryContainer = Color(0xFF0D3D33),
+    onSecondaryContainer = Color(0xFF99F6E4)
 )
 
-private val AppLightColors = lightColorScheme()
+private val AppLightColors = lightColorScheme(
+    primary = Color(0xFF0F766E),
+    onPrimary = Color(0xFFFFFFFF),
+    background = Color(0xFFF4F6F3),
+    surface = Color(0xFFFFFFFF),
+    surfaceVariant = Color(0xFFEAF0EB),
+    onBackground = Color(0xFF0F2019),
+    onSurface = Color(0xFF0F2019),
+    onSurfaceVariant = Color(0xFF566B61),
+    secondaryContainer = Color(0xFFE6F5F3),
+    onSecondaryContainer = Color(0xFF0D5F59)
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
