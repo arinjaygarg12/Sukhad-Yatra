@@ -11,6 +11,7 @@ dist/
 android/app/src/main/assets/env.txt
 build_apk.sh
 data/corridor_counts.json
+.env.example/
 *.apk
 *.ap_
 *.aab
