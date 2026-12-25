@@ -1,19 +1,35 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" fill="none">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0F766E"/>
-      <stop offset="100%" stop-color="#0B4F4A"/>
-    </linearGradient>
-    <linearGradient id="arc" x1="16" y1="46" x2="48" y2="18" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#5EEAD4"/>
-      <stop offset="100%" stop-color="#FDE68A"/>
+    <radialGradient id="bg" cx="54" cy="54" r="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1B2B4B" />
+      <stop offset="65%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#0B1120" />
+    </radialGradient>
+    <linearGradient id="ribbon" x1="26" y1="77" x2="80" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="42%" stop-color="#38BDF8" />
+      <stop offset="72%" stop-color="#2DD4BF" />
+      <stop offset="100%" stop-color="#FFFFFF" />
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16" fill="url(#bg)"/>
-  <circle cx="32" cy="32" r="22" stroke="rgba(255,255,255,0.16)" stroke-width="1.5" stroke-dasharray="3 4"/>
-  <path d="M16 44C21 28 33 20 48 20" stroke="url(#arc)" stroke-width="4" stroke-linecap="round"/>
-  <path d="M16 44C26 42 36 33 48 20" stroke="rgba(255,255,255,0.38)" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="3 3"/>
-  <circle cx="16" cy="44" r="5" fill="#10B981" stroke="#FFFFFF" stroke-width="2.5"/>
-  <circle cx="48" cy="20" r="5" fill="#FB7185" stroke="#FFFFFF" stroke-width="2.5"/>
-  <circle cx="31.5" cy="26.5" r="2.6" fill="#FFFFFF"/>
+
+  <rect width="108" height="108" rx="24" fill="url(#bg)" />
+
+  <g transform="translate(54 55) scale(1.12) translate(-54 -54)">
+    <!-- Continuous route ribbon: location pin dot -> bullet-train nose -->
+    <path
+      fill="url(#ribbon)"
+      fill-rule="evenodd"
+      d="M28.80,63.40 C25.60,66.80 26.90,72.90 33.00,77.30 C38.30,73.40 40.20,68.20 37.50,64.50 C36.30,62.70 34.40,61.90 32.70,62.20 C38.80,60.50 49.50,57.60 57.80,53.80 C62.80,51.40 65.40,49.00 64.70,47.00 C63.70,44.30 56.20,43.70 49.20,46.80 C41.40,50.20 33.50,57.10 28.80,63.40 Z M29.75,68.20 C29.75,66.41 31.21,64.95 33.00,64.95 C34.79,64.95 36.25,66.41 36.25,68.20 C36.25,69.99 34.79,71.45 33.00,71.45 C31.21,71.45 29.75,69.99 29.75,68.20 Z M30.95,68.20 C30.95,67.07 31.87,66.15 33.00,66.15 C34.13,66.15 35.05,67.07 35.05,68.20 C35.05,69.33 34.13,70.25 33.00,70.25 C31.87,70.25 30.95,69.33 30.95,68.20 Z M54.60,46.20 C57.20,45.20 60.40,45.40 61.90,46.60 C59.60,48.20 56.50,48.80 54.40,48.30 C53.40,48.00 53.40,46.70 54.60,46.20 Z M37.40,57.60 C41.20,53.80 47.20,50.40 51.80,48.70 C52.90,48.30 53.50,49.20 52.40,49.90 C47.60,52.20 41.80,55.40 38.00,58.30 C36.80,59.00 36.60,58.30 37.40,57.60 Z" />
+
+    <!-- Lifting contrail swoosh from bullet-train nose to aeroplane -->
+    <path
+      fill="url(#ribbon)"
+      d="M63.30,45.20 C65.40,43.90 67.10,42.10 68.20,40.00 C67.60,42.40 66.10,44.80 64.20,46.50 C63.80,45.90 63.60,45.50 63.30,45.20 Z" />
+
+    <!-- Sleek commercial aeroplane silhouette lifting off top-right -->
+    <path
+      fill="url(#ribbon)"
+      d="M80.24,28.02 L80.06,29.39 L78.62,31.20 L75.97,33.65 L77.15,41.92 L75.90,42.80 L73.44,35.81 L70.08,38.32 L70.26,41.93 L69.42,42.56 L68.30,39.47 L66.96,39.98 L67.60,38.70 L64.65,37.26 L65.36,36.49 L68.93,37.05 L71.79,33.97 L65.09,30.80 L66.09,29.64 L74.19,31.68 L76.91,29.30 L78.86,28.05 Z" />
+  </g>
 </svg>

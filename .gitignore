@@ -18,3 +18,8 @@ data/corridor_counts.json
 *.dex
 *.keystore
 *.jks
+android/.gradle/
+android/.idea/
+android/app/build/
+android/app/release/
+android/local.properties

@@ -11,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +28,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -35,9 +37,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -311,31 +315,24 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AtlasLogoIcon(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(34.dp)) {
-        val w = size.width
-        val h = size.height
-        drawRoundRect(
-            brush = Brush.linearGradient(listOf(Color(0xFF0F766E), Color(0xFF0B4F4A))),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.25f, w * 0.25f)
+    Box(
+        modifier = modifier
+            .size(32.dp)
+            .clip(RoundedCornerShape(9.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.ic_launcher_background),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
         )
-        drawCircle(
-            color = Color.White.copy(alpha = 0.2f),
-            radius = w * 0.34f,
-            style = Stroke(width = 1.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 5f)))
+        Image(
+            painter = painterResource(id = R.drawable.ic_launcher_foreground),
+            contentDescription = "Sukhad Yatra",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().scale(1.28f)
         )
-        val arc = Path().apply {
-            moveTo(w * 0.25f, h * 0.69f)
-            cubicTo(w * 0.33f, h * 0.44f, w * 0.52f, h * 0.31f, w * 0.75f, h * 0.31f)
-        }
-        drawPath(
-            arc,
-            brush = Brush.linearGradient(listOf(Color(0xFF5EEAD4), Color(0xFFFDE68A))),
-            style = Stroke(width = w * 0.065f, cap = StrokeCap.Round)
-        )
-        drawCircle(Color(0xFF10B981), radius = w * 0.085f, center = Offset(w * 0.25f, h * 0.69f))
-        drawCircle(Color.White, radius = w * 0.085f, center = Offset(w * 0.25f, h * 0.69f), style = Stroke(2.2f))
-        drawCircle(Color(0xFFFB7185), radius = w * 0.085f, center = Offset(w * 0.75f, h * 0.31f))
-        drawCircle(Color.White, radius = w * 0.085f, center = Offset(w * 0.75f, h * 0.31f), style = Stroke(2.2f))
     }
 }
 
@@ -375,6 +372,8 @@ private fun SukhadYatraScreen(
     var showDatePicker by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showSaved by remember { mutableStateOf(false) }
+    var showSearchDock by remember { mutableStateOf(true) }
+    var showSummaryDetails by remember { mutableStateOf(false) }
     var bookingWindowWarning by remember { mutableStateOf<String?>(null) }
 
     // Tabs: routes | map | hubs | compare
@@ -383,7 +382,6 @@ private fun SukhadYatraScreen(
     var sortBy by remember { mutableStateOf("score") }
     var sortMenuOpen by remember { mutableStateOf(false) }
 
-    var tokenDraft by remember { mutableStateOf(backendClient.getEffectiveToken()) }
     var recentJourneys by remember { mutableStateOf(loadJourneyList(context, "recent")) }
     var savedJourneys by remember { mutableStateOf(loadJourneyList(context, "saved")) }
 
@@ -508,6 +506,8 @@ private fun SukhadYatraScreen(
             isSearching = true
             statusIsError = false
             statusText = ""
+            showSummaryDetails = false
+            showFilters = false
             currentResult = null
             val modeFilter = when (modeChoice) {
                 "rail" -> TransportMode.RAIL
@@ -564,6 +564,7 @@ private fun SukhadYatraScreen(
                 resultFilter = "all"
                 activeTab = "routes"
                 statusText = ""
+                if (res.routes.isNotEmpty()) showSearchDock = false
                 val entry = SavedJourneyItem(res.originCity.name, res.destCity.name, dateText, modeChoice, preference.id, res.routes.firstOrNull()?.totalCostInr)
                 val nextRecent = listOf(entry) + recentJourneys.filterNot { it.origin == entry.origin && it.dest == entry.dest && it.date == entry.date }
                 recentJourneys = nextRecent.take(8)
@@ -614,40 +615,30 @@ private fun SukhadYatraScreen(
                     .fillMaxWidth()
                     .background(p.bg)
                     .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f).clickable {
-                        currentResult = null; activeTab = "routes"; statusText = ""
+                        currentResult = null; activeTab = "routes"; statusText = ""; showSearchDock = true
                     }
                 ) {
                     AtlasLogoIcon()
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Sukhad Yatra", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = p.text)
-                            Surface(
-                                shape = CircleShape,
-                                color = p.accentSoft,
-                                border = BorderStroke(1.dp, p.accent.copy(alpha = 0.4f))
-                            ) {
-                                Text("ATLAS", modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = p.accent)
-                            }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("Sukhad Yatra", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Surface(
+                            shape = CircleShape,
+                            color = p.accentSoft,
+                            border = BorderStroke(1.dp, p.accent.copy(alpha = 0.4f))
+                        ) {
+                            Text("ATLAS", modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp), fontSize = 8.sp, fontWeight = FontWeight.Bold, color = p.accent)
                         }
-                        Text(
-                            if (backendClient.isConfigured()) "${catalog.cities.size} cities · 8,100+ stations · live map"
-                            else "${catalog.cities.size} cities · ${if (env.irctcDevApiKey.isNotEmpty()) "live irctc.dev" else "offline demo"}",
-                            fontSize = 11.sp,
-                            color = p.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     // Demo / Live toggle pill
                     Surface(
                         onClick = {
@@ -659,12 +650,12 @@ private fun SukhadYatraScreen(
                         border = BorderStroke(1.dp, p.border)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (useMock) p.bus else p.origin))
-                            Text(if (useMock) "Demo" else "Live", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = p.text)
+                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (useMock) p.bus else p.origin))
+                            Text(if (useMock) "Demo" else "Live", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = p.text)
                         }
                     }
                     HeaderIconBtn("★", p) { showSaved = true }
@@ -678,186 +669,229 @@ private fun SukhadYatraScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 12.dp)
+                .padding(horizontal = 10.dp)
         ) {
-            // Search Command Dock
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = p.elevated,
-                border = BorderStroke(1.dp, p.border),
-                tonalElevation = 1.dp
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // From / Swap / To
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SmartCityAutocomplete(
-                            label = "From",
-                            dotColor = p.origin,
-                            value = originCity,
-                            onValueChange = { originCity = it },
-                            catalog = catalog,
-                            backendClient = backendClient,
-                            p = p,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Surface(
-                            onClick = { val tmp = originCity; originCity = destCity; destCity = tmp },
-                            shape = RoundedCornerShape(12.dp),
-                            color = p.subtle,
-                            border = BorderStroke(1.dp, p.border),
-                            modifier = Modifier.size(width = 38.dp, height = 48.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("⇄", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.text)
-                            }
-                        }
-                        SmartCityAutocomplete(
-                            label = "To",
-                            dotColor = p.dest,
-                            value = destCity,
-                            onValueChange = { destCity = it },
-                            catalog = catalog,
-                            backendClient = backendClient,
-                            p = p,
-                            modifier = Modifier.weight(1f)
-                        )
+            // Compact collapsible Search Command Dock (auto-collapses after results load)
+            if (!showSearchDock && !isSearching) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = p.elevated,
+                    border = BorderStroke(1.dp, p.border)
+                ) {
+                    val modeLabel = when (modeChoice) {
+                        "rail" -> "Trains"
+                        "flight" -> "Flights"
+                        else -> "All"
                     }
-
-                    // Date + booking window badge + calendar
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
-                            value = dateText,
-                            onValueChange = { dateText = it },
-                            label = {
-                                Text(
-                                    when {
-                                        daysAhead < 0 -> "Date (Past!)"
-                                        daysAhead > 180 -> "Date (>${180}d limit)"
-                                        daysAhead > 60 -> "Date (+${daysAhead}d · Flights only)"
-                                        else -> "Date (+${daysAhead}d · Trains open)"
-                                    },
-                                    fontSize = 11.sp
-                                )
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Surface(
-                            onClick = { showDatePicker = true },
-                            shape = RoundedCornerShape(12.dp),
-                            color = p.subtle,
-                            border = BorderStroke(1.dp, p.border),
-                            modifier = Modifier.size(width = 48.dp, height = 48.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) { Text("📅", fontSize = 16.sp) }
-                        }
-                    }
-
-                    // Quick dates
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        listOf(1 to "Tmrw", 3 to "+3d", 10 to "+10d", 30 to "+30d", 60 to "+60d", 90 to "+90d Air").forEach { (off, lbl) ->
-                            val sel = daysAhead == off
-                            PillBtn(lbl, sel, p.accentSoft, p.accent, p) {
-                                dateText = LocalDate.now().plusDays(off.toLong()).toString()
-                                if (off > 60 && modeChoice == "rail") modeChoice = "all"
-                            }
-                        }
-                    }
-
-                    // Segmented Mode + CTA
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1.35f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(p.subtle)
-                                .border(1.dp, p.border, RoundedCornerShape(12.dp))
-                                .padding(3.dp)
-                        ) {
-                            listOf("rail" to "Trains", "flight" to "Flights", "all" to "All").forEach { (id, label) ->
-                                val active = modeChoice == id
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(if (active) p.elevated else Color.Transparent)
-                                        .clickable { modeChoice = id }
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (active) p.text else p.muted)
-                                }
-                            }
-                        }
+                        Text(
+                            "$originCity → $destCity · $modeLabel · $dateText",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = p.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Button(
-                            onClick = { if (isSearching) activeJob?.cancel() else startSearch() },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.accentFg),
-                            modifier = Modifier.weight(1f).height(42.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp)
+                            onClick = { showSearchDock = true },
+                            shape = RoundedCornerShape(9.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = p.accentSoft, contentColor = p.accent),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                            modifier = Modifier.fillMaxWidth().height(32.dp)
                         ) {
-                            if (isSearching) {
-                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = p.accentFg)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Stop", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            } else {
-                                Text(
-                                    when (modeChoice) { "rail" -> "Find Trains"; "flight" -> "Find Flights"; else -> "Find Routes" },
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    maxLines = 1
-                                )
-                            }
+                            Text("Edit Search ▾", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
-
-                    // Priority pills + Filters button
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            PreferenceMode.entries.forEach { pm ->
-                                val act = preference == pm
-                                PillBtn(pm.label, act, p.text, p.elevated, p) { preference = pm }
-                            }
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        PillBtn(
-                            if (activeFilterCount > 0) "Filters ($activeFilterCount)" else "Filters",
-                            showFilters || activeFilterCount > 0,
-                            p.accentSoft,
-                            p.accent,
-                            p
-                        ) { showFilters = !showFilters }
-                    }
-
-                    // Expandable Filters + Time Window Optimization
-                    if (showFilters) {
-                        HorizontalDivider(color = p.border)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 260.dp)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            // Radii sliders
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Origin radius: ${originRadiusKm.toInt()} km", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = p.muted)
-                                    Slider(value = originRadiusKm, onValueChange = { originRadiusKm = (it / 5f).toInt() * 5f }, valueRange = 10f..250f)
+                }
+            } else {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = p.elevated,
+                    border = BorderStroke(1.dp, p.border),
+                    tonalElevation = 1.dp
+                ) {
+                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        // From / Swap / To
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            SmartCityAutocomplete(
+                                label = "From",
+                                dotColor = p.origin,
+                                value = originCity,
+                                onValueChange = { originCity = it },
+                                catalog = catalog,
+                                backendClient = backendClient,
+                                p = p,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                onClick = { val tmp = originCity; originCity = destCity; destCity = tmp },
+                                shape = RoundedCornerShape(10.dp),
+                                color = p.subtle,
+                                border = BorderStroke(1.dp, p.border),
+                                modifier = Modifier.size(width = 34.dp, height = 44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text("⇄", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = p.text)
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
+                            }
+                            SmartCityAutocomplete(
+                                label = "To",
+                                dotColor = p.dest,
+                                value = destCity,
+                                onValueChange = { destCity = it },
+                                catalog = catalog,
+                                backendClient = backendClient,
+                                p = p,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        // Date + Calendar + Compact Filters chip on one single row
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            OutlinedTextField(
+                                value = dateText,
+                                onValueChange = { dateText = it },
+                                label = {
+                                    Text(
+                                        when {
+                                            daysAhead < 0 -> "Date (Past!)"
+                                            daysAhead > 180 -> "Date (>${180}d limit)"
+                                            daysAhead > 60 -> "Date (+${daysAhead}d · Air)"
+                                            else -> "Date (+${daysAhead}d)"
+                                        },
+                                        fontSize = 10.sp
+                                    )
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                onClick = { showDatePicker = true },
+                                shape = RoundedCornerShape(10.dp),
+                                color = p.subtle,
+                                border = BorderStroke(1.dp, p.border),
+                                modifier = Modifier.size(width = 42.dp, height = 44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) { Text("📅", fontSize = 15.sp) }
+                            }
+                            PillBtn(
+                                if (activeFilterCount > 0) "Filters ($activeFilterCount) ▾" else "Filters ▾",
+                                showFilters || activeFilterCount > 0,
+                                p.accentSoft,
+                                p.accent,
+                                p
+                            ) { showFilters = !showFilters }
+                        }
+
+                        // Segmented Mode + CTA + optional Hide Dock button
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1.35f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(p.subtle)
+                                    .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                                    .padding(2.dp)
+                            ) {
+                                listOf("rail" to "Trains", "flight" to "Flights", "all" to "All").forEach { (id, label) ->
+                                    val active = modeChoice == id
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (active) p.elevated else Color.Transparent)
+                                            .clickable { modeChoice = id }
+                                            .padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = if (active) p.text else p.muted)
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = { if (isSearching) activeJob?.cancel() else startSearch() },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.accentFg),
+                                modifier = Modifier.weight(1f).height(36.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                if (isSearching) {
+                                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = p.accentFg)
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Stop", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                } else {
+                                    Text(
+                                        when (modeChoice) { "rail" -> "Find Trains"; "flight" -> "Find Flights"; else -> "Find Routes" },
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (currentResult != null) {
+                                Surface(
+                                    onClick = { showSearchDock = false },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = p.subtle,
+                                    border = BorderStroke(1.dp, p.border),
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text("▴", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = p.muted)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Expandable Filters drawer (includes Quick dates + Priority + Radii + Budget + Classes + Time Window)
+                        if (showFilters) {
+                            HorizontalDivider(color = p.border)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 260.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Text("Quick dates", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = p.muted)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    listOf(1 to "Tmrw", 3 to "+3d", 10 to "+10d", 30 to "+30d", 60 to "+60d", 90 to "+90d Air").forEach { (off, lbl) ->
+                                        val sel = daysAhead == off
+                                        PillBtn(lbl, sel, p.accentSoft, p.accent, p) {
+                                            dateText = LocalDate.now().plusDays(off.toLong()).toString()
+                                            if (off > 60 && modeChoice == "rail") modeChoice = "all"
+                                        }
+                                    }
+                                }
+
+                                Text("Priority", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = p.muted)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    PreferenceMode.entries.forEach { pm ->
+                                        val act = preference == pm
+                                        PillBtn(pm.label, act, p.text, p.elevated, p) { preference = pm }
+                                    }
+                                }
+
+                                // Radii sliders
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Origin radius: ${originRadiusKm.toInt()} km", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = p.muted)
+                                        Slider(value = originRadiusKm, onValueChange = { originRadiusKm = (it / 5f).toInt() * 5f }, valueRange = 10f..250f)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
                                     Text("Dest radius: ${destRadiusKm.toInt()} km", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = p.muted)
                                     Slider(value = destRadiusKm, onValueChange = { destRadiusKm = (it / 5f).toInt() * 5f }, valueRange = 10f..250f)
                                 }
@@ -982,10 +1016,11 @@ private fun SukhadYatraScreen(
                     }
                 }
             }
+            }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(5.dp))
 
-            // Tab Switcher: Routes | Map | Hubs | Compare
+            // Tab Switcher: Routes | Map | Compare
             val hubsTotal = if (currentResult != null) {
                 currentResult!!.includedOriginHubs.size + currentResult!!.includedDestHubs.size
             } else {
@@ -994,34 +1029,33 @@ private fun SukhadYatraScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(p.elevated)
-                    .border(1.dp, p.border, RoundedCornerShape(12.dp))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 listOf(
                     "routes" to "Routes (${allRoutes.size})",
                     "map" to "Map",
-                    "hubs" to "Hubs ($hubsTotal)",
                     "compare" to "Compare"
                 ).forEach { (id, lbl) ->
                     val active = activeTab == id
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(7.dp))
                             .background(if (active) p.accentSoft else Color.Transparent)
                             .clickable { activeTab = id }
-                            .padding(vertical = 8.dp),
+                            .padding(vertical = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(lbl, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = if (active) p.accent else p.muted, maxLines = 1)
+                        Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (active) p.accent else p.muted, maxLines = 1)
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(5.dp))
 
             // Error / Retry banner
             if (statusText.isNotEmpty()) {
@@ -1067,17 +1101,6 @@ private fun SukhadYatraScreen(
                     )
                 }
 
-                "hubs" -> {
-                    HubsInspectorView(
-                        result = currentResult,
-                        preview = preview,
-                        originRadiusKm = originRadiusKm.toInt(),
-                        destRadiusKm = destRadiusKm.toInt(),
-                        ratePerKm = env.firstMileRatePerKm,
-                        p = p
-                    )
-                }
-
                 "compare" -> {
                     CompareTableView(
                         routes = allRoutes,
@@ -1098,6 +1121,12 @@ private fun SukhadYatraScreen(
                         contentPadding = PaddingValues(bottom = 24.dp)
                     ) {
                         if (isSearching) {
+                            val expectedTime = when {
+                                useMock -> "~1–2s"
+                                modeChoice == "flight" -> "~5–15s"
+                                modeChoice == "all" -> "~20–50s"
+                                else -> "~15–40s"
+                            }
                             item {
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
@@ -1106,14 +1135,19 @@ private fun SukhadYatraScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(16.dp),
+                                        modifier = Modifier.padding(14.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
                                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp, color = p.accent)
-                                        Column {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text("Finding optimal routes… (${searchElapsedSec}s)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = p.text)
-                                            Text("Checking nearby stations, fares & waitlist odds.", fontSize = 12.sp, color = p.muted)
+                                            Text("Expected time: $expectedTime", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = p.accent)
+                                            Text(
+                                                "It takes a bit of time because we search from all nearby source stations to every destination station as per the filters/radius.",
+                                                fontSize = 11.sp,
+                                                color = p.muted
+                                            )
                                         }
                                     }
                                 }
@@ -1131,89 +1165,134 @@ private fun SukhadYatraScreen(
                                 )
                             }
                         } else {
-                            // Warnings strip
-                            currentResult!!.warnings.forEach { w ->
-                                item {
-                                    Surface(
-                                        shape = RoundedCornerShape(11.dp),
-                                        color = p.racBg,
-                                        border = BorderStroke(1.dp, p.bus.copy(alpha = 0.3f)),
-                                        modifier = Modifier.fillMaxWidth()
+                            // Compact single-row summary toggle (hides Warnings, Tatkal/ARP & KPI cards behind "More info")
+                            val trainCnt = allRoutes.count { it.transitLeg.mode == TransportMode.RAIL }
+                            val flightCnt = allRoutes.count { it.transitLeg.mode == TransportMode.FLIGHT }
+                            val summaryCounts = buildList {
+                                if (trainCnt > 0) add(if (trainCnt == 1) "1 train" else "$trainCnt trains")
+                                if (flightCnt > 0) add(if (flightCnt == 1) "1 flight" else "$flightCnt flights")
+                            }.joinToString(" · ").ifEmpty { "${allRoutes.size} routes" }
+                            val warnCount = currentResult!!.warnings.size
+
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = p.elevated,
+                                    border = BorderStroke(1.dp, p.border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text("⚠ $w", modifier = Modifier.padding(10.dp), fontSize = 11.5.sp, color = p.racFg)
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(summaryCounts, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = p.text)
+                                            if (warnCount > 0 && !showSummaryDetails) {
+                                                Text("⚠ $warnCount", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = p.racFg)
+                                            }
+                                        }
+                                        Text(
+                                            if (showSummaryDetails) "Less ▴" else "More info ▾",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = p.accent,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable { showSummaryDetails = !showSummaryDetails }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
                                     }
                                 }
                             }
 
-                            // Tatkal & ARP Reminder Strip
-                            val info = currentResult!!.bookingInfo
-                            if (info != null && modeChoice != "flight") {
-                                item {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = p.elevated,
-                                        border = BorderStroke(1.dp, p.border),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                            if (showSummaryDetails) {
+                                // Warnings strip
+                                currentResult!!.warnings.forEach { w ->
+                                    item {
+                                        Surface(
+                                            shape = RoundedCornerShape(11.dp),
+                                            color = p.racBg,
+                                            border = BorderStroke(1.dp, p.bus.copy(alpha = 0.3f)),
+                                            modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    Surface(
-                                                        shape = CircleShape,
-                                                        color = if (info.arpIsOpen) p.avlBg else p.racBg
-                                                    ) {
-                                                        Text(
-                                                            if (info.arpIsOpen) "ARP Open" else "ARP in ${info.arpDaysUntilOpen}d",
-                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = if (info.arpIsOpen) p.avlFg else p.racFg
-                                                        )
+                                            Text("⚠ $w", modifier = Modifier.padding(10.dp), fontSize = 11.5.sp, color = p.racFg)
+                                        }
+                                    }
+                                }
+
+                                // Tatkal & ARP Reminder Strip
+                                val info = currentResult!!.bookingInfo
+                                if (info != null && modeChoice != "flight") {
+                                    item {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = p.elevated,
+                                            border = BorderStroke(1.dp, p.border),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = if (info.arpIsOpen) p.avlBg else p.racBg
+                                                        ) {
+                                                            Text(
+                                                                if (info.arpIsOpen) "ARP Open" else "ARP in ${info.arpDaysUntilOpen}d",
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (info.arpIsOpen) p.avlFg else p.racFg
+                                                            )
+                                                        }
+                                                        Text("Tatkal AC: ${info.tatkalDate} · 10:00 IST", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = p.text)
                                                     }
-                                                    Text("Tatkal AC: ${info.tatkalDate} · 10:00 IST", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                                                    Text(
+                                                        "Non-AC: 11:00 IST" + (info.leg2TatkalDate?.let { " · Leg 2: $it" } ?: ""),
+                                                        fontSize = 10.5.sp,
+                                                        color = p.muted
+                                                    )
                                                 }
                                                 Text(
-                                                    "Non-AC: 11:00 IST" + (info.leg2TatkalDate?.let { " · Leg 2: $it" } ?: ""),
-                                                    fontSize = 10.5.sp,
-                                                    color = p.muted
+                                                    if (info.arpIsOpen) "+ Alarm" else "+ ARP",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = p.accent,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable {
+                                                            launchCalendarReminder(context, info, currentResult!!.originCity.name, currentResult!!.destCity.name)
+                                                        }
+                                                        .padding(horizontal = 8.dp, vertical = 4.dp)
                                                 )
                                             }
-                                            Text(
-                                                if (info.arpIsOpen) "+ Alarm" else "+ ARP",
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = p.accent,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .clickable {
-                                                        launchCalendarReminder(context, info, currentResult!!.originCity.name, currentResult!!.destCity.name)
-                                                    }
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
+                                        }
+                                    }
+                                }
+
+                                // KPI Summary Strip
+                                if (allRoutes.isNotEmpty()) {
+                                    val cheapest = allRoutes.minByOrNull { it.totalCostInr }!!
+                                    val fastest = allRoutes.minByOrNull { it.totalDurationMinutes }!!
+                                    val confirmed = allRoutes.count { it.transitLeg.availability.statusType in setOf(AvailabilityType.AVL, AvailabilityType.CNF) }
+                                    val avgLocal = allRoutes.map { it.firstMileLeg.costInr + it.lastMileLeg.costInr }.average()
+                                    item {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            KpiMini("Cheapest", fmtInr(cheapest.totalCostInr), "${cheapest.originHub.code}→${cheapest.destHub.code}", p, Modifier.weight(1f))
+                                            KpiMini("Fastest", fmtDur(fastest.totalDurationMinutes), fastest.transitLeg.serviceId, p, Modifier.weight(1f))
+                                            KpiMini("Confirmed", "$confirmed/${allRoutes.size}", "${allRoutes.count { it.transferHub != null }} 2-leg", p, Modifier.weight(1f))
+                                            KpiMini("Avg Local", fmtInr(avgLocal), "₹${env.firstMileRatePerKm.toInt()}/km", p, Modifier.weight(1f))
                                         }
                                     }
                                 }
                             }
 
-                            // KPI Summary Strip
                             if (allRoutes.isNotEmpty()) {
-                                val cheapest = allRoutes.minByOrNull { it.totalCostInr }!!
-                                val fastest = allRoutes.minByOrNull { it.totalDurationMinutes }!!
-                                val confirmed = allRoutes.count { it.transitLeg.availability.statusType in setOf(AvailabilityType.AVL, AvailabilityType.CNF) }
-                                val avgLocal = allRoutes.map { it.firstMileLeg.costInr + it.lastMileLeg.costInr }.average()
-                                item {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        KpiMini("Cheapest", fmtInr(cheapest.totalCostInr), "${cheapest.originHub.code}→${cheapest.destHub.code}", p, Modifier.weight(1f))
-                                        KpiMini("Fastest", fmtDur(fastest.totalDurationMinutes), fastest.transitLeg.serviceId, p, Modifier.weight(1f))
-                                        KpiMini("Confirmed", "$confirmed/${allRoutes.size}", "${allRoutes.count { it.transferHub != null }} 2-leg", p, Modifier.weight(1f))
-                                        KpiMini("Avg Local", fmtInr(avgLocal), "₹${env.firstMileRatePerKm.toInt()}/km", p, Modifier.weight(1f))
-                                    }
-                                }
-
                                 // Filter pills + Sort + Save
                                 item {
                                     Row(
@@ -1305,7 +1384,7 @@ private fun SukhadYatraScreen(
         }
     }
 
-    // Settings Dialog (Demo mode + App Token + Clear History)
+    // Settings Dialog (Demo mode + Clear History)
     if (showSettings) {
         AlertDialog(
             onDismissRequest = { showSettings = false },
@@ -1319,18 +1398,6 @@ private fun SukhadYatraScreen(
                         }
                         Switch(checked = useMock, onCheckedChange = { useMock = it })
                     }
-                    OutlinedTextField(
-                        value = tokenDraft,
-                        onValueChange = {
-                            tokenDraft = it
-                            backendClient.setCustomToken(it)
-                        },
-                        label = { Text("App Token (optional)") },
-                        placeholder = { Text("For APP_CLIENT_TOKEN servers") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                     TextButton(
                         onClick = {
                             recentJourneys = emptyList()
@@ -1610,28 +1677,59 @@ private fun AtlasRouteCard(
                 Text(fmtInr(route.totalCostInr), fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = p.text)
             }
 
-            // Timeline Row
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(horizontalAlignment = Alignment.Start) {
-                    Text(t1.departureTime, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = p.text)
-                    Text("${route.originHub.code} · ${route.originHub.city}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = p.muted)
-                    Text("${route.originHub.distanceFromOriginKm?.let { "%.1f".format(it) } ?: "0"} km", fontSize = 10.sp, color = p.muted)
-                }
-                Column(modifier = Modifier.weight(1f).padding(horizontal = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("${fmtDur(route.totalDurationMinutes)} total", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Spacer(Modifier.height(4.dp))
-                    Box(modifier = Modifier.fillMaxWidth().height(2.5.dp).background(if (isFlight) p.flight else p.rail, CircleShape)) {
-                        if (isTx) {
-                            Box(modifier = Modifier.size(9.dp).align(Alignment.Center).clip(CircleShape).background(p.transfer).border(1.5.dp, p.elevated, CircleShape))
+            // Timeline Row (2-leg shows Origin -> Median -> Dest with timings below each)
+            if (isTx) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(horizontalAlignment = Alignment.Start, modifier = Modifier.weight(1f)) {
+                            Text(route.originHub.code, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = p.text)
+                            Text(t1.departureTime, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = p.accent)
+                            Text("${route.originHub.distanceFromOriginKm?.let { "%.0f".format(it) } ?: "0"} km", fontSize = 9.5.sp, color = p.muted)
+                        }
+                        Text("→", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.muted)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1.3f)) {
+                            Text(mid!!.code, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = p.transfer)
+                            Text("${t1.arrivalTime} / ${t2!!.departureTime}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = p.text)
+                            Text("${fmtDur(route.transferBufferMinutes)} wait", fontSize = 9.5.sp, color = p.muted)
+                        }
+                        Text("→", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = p.muted)
+                        Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(1f)) {
+                            Text(route.destHub.code, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = p.text)
+                            Text(if (plusDays > 0) "$finalArr +$plusDays" else finalArr, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = p.accent)
+                            Text("${route.destHub.distanceFromDestKm?.let { "%.0f".format(it) } ?: "0"} km", fontSize = 9.5.sp, color = p.muted)
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text("${t1.serviceId} · ${t1.serviceName}", fontSize = 10.sp, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${t1.serviceId} (${fmtDur(t1.durationMinutes)})  →  ${t2!!.serviceId} (${fmtDur(t2.durationMinutes)})",
+                        fontSize = 10.sp,
+                        color = p.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(if (plusDays > 0) "$finalArr +$plusDays" else finalArr, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = p.text)
-                    Text("${route.destHub.code} · ${route.destHub.city}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = p.muted)
-                    Text("${route.destHub.distanceFromDestKm?.let { "%.1f".format(it) } ?: "0"} km", fontSize = 10.sp, color = p.muted)
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(horizontalAlignment = Alignment.Start) {
+                        Text(t1.departureTime, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = p.text)
+                        Text("${route.originHub.code} · ${route.originHub.city}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = p.muted)
+                        Text("${route.originHub.distanceFromOriginKm?.let { "%.1f".format(it) } ?: "0"} km", fontSize = 10.sp, color = p.muted)
+                    }
+                    Column(modifier = Modifier.weight(1f).padding(horizontal = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("${fmtDur(route.totalDurationMinutes)} total", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = p.text)
+                        Spacer(Modifier.height(4.dp))
+                        Box(modifier = Modifier.fillMaxWidth().height(2.5.dp).background(if (isFlight) p.flight else p.rail, CircleShape))
+                        Spacer(Modifier.height(4.dp))
+                        Text("${t1.serviceId} · ${t1.serviceName}", fontSize = 10.sp, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(if (plusDays > 0) "$finalArr +$plusDays" else finalArr, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = p.text)
+                        Text("${route.destHub.code} · ${route.destHub.city}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = p.muted)
+                        Text("${route.destHub.distanceFromDestKm?.let { "%.1f".format(it) } ?: "0"} km", fontSize = 10.sp, color = p.muted)
+                    }
                 }
             }
 
